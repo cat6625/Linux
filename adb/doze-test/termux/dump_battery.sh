@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.12
+# 版本資訊：v1.9.14
 # 更新日期：2026-11-29
+# v1.9.14：
+#   - 修正 TCP Port 探測與主機在線判斷
+#   - 修正掃描逾時例外處理
+#   - 加入 quick report 暫存 props 清理
+#   - 修正選單 4 Python 執行前檢查
+#   - 修正 battery pipeline 退出碼與輸出檢查
+#
+# v1.9.13：
+#   - 修正選單 4 的 Python 執行檔選擇與 pipeline exit code
+#   - 修正 force_scan 未傳入 host_alive 的問題
+#   - 區分 meminfo 空輸出與 DUMP TIMEOUT
+#   - BatteryStats 擷取檢查 ADB 退出碼；meta 納入產出清單
+#   - battery.py 參數改用 Bash 陣列，支援含空格路徑
 # v1.9.12：
-#   - 選單 4) 修正三個問題：
-#     (a) heredoc 搶 stdin（cmd | python3 - <<EOF 時 python 讀不到管道內容），改為 python3 -c
+#   - 選單 4) 修正三個問題：     (a) heredoc 搶 stdin（cmd | python3 - <<EOF 時 python 讀不到管道內容），改為 python3 -c
 #     (b) 同一 pid 在 by process / by OOM / by category 等 section 重複出現，改為按 pid 去重並取最大 PSS；
 #         且只解析「Total PSS by process」段（PSS 優先，無 PSS 才回退「Total RSS by process」），
 #         避免 Cached/Dalvik/.so mmap 等分類聚合行混入排名
@@ -65,7 +77,7 @@
 
 set -u
 
-SCRIPT_VERSION="v1.9.12"
+SCRIPT_VERSION="v1.9.14"
 SCRIPT_DATE="2026-11-29"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
@@ -77,6 +89,7 @@ SCAN_TIMEOUT="${SCAN_TIMEOUT:-0.12}"
 SCAN_WORKERS="${SCAN_WORKERS:-200}"
 SKIP_PORT_SCAN="${SKIP_PORT_SCAN:-0}"
 TMP_BSTATS=""
+TMP_PROPS=""
 CREATED_FILES=()
 
 if command -v python3 >/dev/null 2>&1; then
@@ -90,6 +103,10 @@ fi
 cleanup() {
   if [ -n "${TMP_BSTATS:-}" ] && [ -f "$TMP_BSTATS" ]; then
     rm -f "$TMP_BSTATS"
+  fi
+
+  if [ -n "${TMP_PROPS:-}" ] && [ -f "$TMP_PROPS" ]; then
+    rm -f "$TMP_PROPS"
   fi
 }
 trap cleanup EXIT
@@ -206,28 +223,35 @@ write_props_file() {
 check_tcp_port() {
   local ip="$1"
   local port="$2"
+
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$SCAN_TIMEOUT" bash -c "exec 3<>/dev/tcp/${ip}/${port}" 2>/dev/null
+    timeout "$SCAN_TIMEOUT" bash -c \
+      'exec 3<>/dev/tcp/"$1"/"$2"' _ "$ip" "$port" \
+      2>/dev/null
     return $?
   fi
-  (echo >/dev/tcp/"$ip"/"$port") >/dev/null 2>&1
-}
 
-expand_ports() {
-  local token start end p
-  for token in $SCAN_RANGES; do
-    if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-      start="${BASH_REMATCH[1]}"
-      end="${BASH_REMATCH[2]}"
-      if [ "$start" -le "$end" ]; then
-        for ((p=start; p<=end; p++)); do
-          echo "$p"
-        done
-      fi
-    elif [[ "$token" =~ ^[0-9]+$ ]]; then
-      echo "$token"
-    fi
-  done
+  if [ -n "$PYTHON_BIN" ]; then
+    "$PYTHON_BIN" - "$ip" "$port" "$SCAN_TIMEOUT" <<'PY'
+import socket
+import sys
+
+ip = sys.argv[1]
+port = int(sys.argv[2])
+timeout = float(sys.argv[3])
+
+try:
+    with socket.create_connection((ip, port), timeout=timeout):
+        sys.exit(0)
+except OSError:
+    sys.exit(1)
+PY
+    return $?
+  fi
+
+  # 沒有 timeout 與 Python 時，使用 Bash TCP 備援
+  # 注意：此備援無法保證逾時時間
+  (echo >/dev/tcp/"$ip"/"$port") >/dev/null 2>&1
 }
 
 scan_and_connect_ports() {
@@ -277,7 +301,7 @@ def try_port(p: int):
             )
             if "connected" in (res.stdout or ""):
                 return p
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         pass
     return None
 
@@ -305,24 +329,46 @@ ip_already_connected() {
 # IP 是否有回應：TCP 連 5555，「連上」或「被拒絕（RST）」都代表主機在線；逾時才視為無回應
 host_alive() {
   local ip="$1"
+  local force="${2:-0}"
+
   [ "$FORCE_SCAN" = "1" ] && return 0
-  if [ -n "$PYTHON_BIN" ]; then
-    "$PYTHON_BIN" - "$ip" <<'PY'
-import errno, socket, sys
+  [ "$force" = "1" ] && return 0
+
+  # FIXED_PORT 有設定時，使用指定 Port 判斷主機是否在線
+  if [ -n "$FIXED_PORT" ]; then
+    if [ -n "$PYTHON_BIN" ]; then
+      "$PYTHON_BIN" - "$ip" "$FIXED_PORT" <<'PY'
+import errno
+import socket
+import sys
+
 ip = sys.argv[1]
+port = int(sys.argv[2])
+
 for _ in range(2):
     s = socket.socket()
     s.settimeout(1.5)
     try:
-        rc = s.connect_ex((ip, 5555))
+        rc = s.connect_ex((ip, port))
     finally:
         s.close()
+
     if rc in (0, errno.ECONNREFUSED):
         sys.exit(0)
+
 sys.exit(1)
 PY
-    return $?
+      return $?
+    fi
+
+    if check_tcp_port "$ip" "$FIXED_PORT"; then
+      return 0
+    fi
+
+    return 1
   fi
+
+  # FIXED_PORT 為空時，改用 ping 判斷主機是否在線
   ping -c 1 -W 1 "$ip" >/dev/null 2>&1
 }
 
@@ -361,7 +407,7 @@ connect_by_ip() {
     fi
   fi
 
-  if ! host_alive "$ip"; then
+  if ! host_alive "$ip" "$force_scan"; then
     echo "❌ ${ip} 無回應（裝置未開機、離開區網或 Wi‑Fi 休眠），略過 port 掃描；FORCE_SCAN=1 可強制掃描"
     return 1
   fi
@@ -512,15 +558,27 @@ batch_quick_report() {
 
     echo "=========================================="
     echo "📱 裝置：[$model] ($dev)"
-    props_tmp=$(mktemp)
+    local props_tmp
+    props_tmp=$(mktemp) || {
+      echo "❌ 無法建立暫存檔，略過此裝置。"
+      continue
+    }
+
+    TMP_PROPS="$props_tmp"
+
     write_props_file "$dev" "$props_tmp" "$model"
-    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" battery.py --merge-wl --hide-wm --strict-mask --props "$props_tmp" > "$out_file"; then
+
+    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" battery.py \
+      --merge-wl --hide-wm --strict-mask \
+      --props "$props_tmp" > "$out_file"; then
       echo "✅ 已產生：$out_file"
     else
       echo "❌ 產生失敗：$out_file"
       rm -f "$out_file"
     fi
+
     rm -f "$props_tmp"
+    TMP_PROPS=""
   done
 }
 
@@ -616,6 +674,9 @@ run_quick_command() {
       echo "(exit code: $?)"
       ;;
     4)
+      if ! require_python; then
+        return 1
+      fi
       echo "▶ 執行：dumpsys meminfo Total PSS 排行（前 25 名 + pearlauncher 定位）"
       local mem_raw
       mem_raw=$(adb -s "$target_dev" shell dumpsys meminfo 2>/dev/null | tr -d '\r')
@@ -625,15 +686,21 @@ run_quick_command() {
         sleep 3
         mem_raw=$(adb -s "$target_dev" shell dumpsys meminfo 2>/dev/null | tr -d '\r')
       fi
-      if [ -z "$mem_raw" ] || printf '%s\n' "$mem_raw" | grep -q 'DUMP TIMEOUT'; then
-        echo "❌ 重試後仍逾時。請確認："
+      if [ -z "$mem_raw" ]; then
+        echo "❌ 重試後仍沒有任何輸出；這不一定是 DUMP TIMEOUT。"
+        echo "   請確認 ADB 連線、裝置是否仍在線，以及螢幕是否已點亮。"
+        echo "(exit code: 1)"
+        return 0
+      fi
+      if printf '%s\n' "$mem_raw" | grep -q 'DUMP TIMEOUT'; then
+        echo "❌ 重試後仍發生 DUMP TIMEOUT。請確認："
         echo "   1. 螢幕已點亮且解鎖"
         echo "   2. 裝置未進入深層 Doze（可先執行 12) 解除強制 Doze）"
         echo "   3. 必要時改跑：adb -s $target_dev shell dumpsys meminfo -a"
         echo "(exit code: 1)"
         return 0
       fi
-      printf '%s\n' "$mem_raw" | python3 -c '
+      printf '%s\n' "$mem_raw" | "$PYTHON_BIN" -c '
 import re
 import sys
 
@@ -708,7 +775,8 @@ else:
     for rank, val, body in targets:
         print(f"名次: #{rank} / {total} | {src}: {val:,}K ({val / 1024:.1f} MB) | {body}")
 '
-      echo "(exit code: ${PIPESTATUS[0]})"
+      local py_status=${PIPESTATUS[1]}
+      echo "(Python exit code: $py_status)"
       ;;
     5)
       echo "▶ 執行：dumpsys meminfo RAM 摘要"
@@ -926,10 +994,14 @@ dump_device() {
   echo "目標裝置：[${MODEL}] (${SERIAL})"
   T0=$(date '+%Y-%m-%d %H:%M:%S')
   echo "正在擷取 batterystats..."
-  adb -s "$SERIAL" shell dumpsys batterystats > "${PREFIX}_raw.txt" 2>/dev/null
+  if ! adb -s "$SERIAL" shell dumpsys batterystats > "${PREFIX}_raw.txt" 2>/dev/null; then
+    echo "❌ 錯誤：[${MODEL}] ADB 擷取指令失敗，已自動清理。"
+    rm -f "${PREFIX}_raw.txt"
+    return 1
+  fi
 
   if [ ! -s "${PREFIX}_raw.txt" ]; then
-    echo "❌ 錯誤：[${MODEL}] 擷取失敗或中途斷線（檔案為空），已自動清理。"
+    echo "❌ 錯誤：[${MODEL}] 擷取輸出為空，已自動清理。"
     rm -f "${PREFIX}_raw.txt"
     return 1
   fi
@@ -937,38 +1009,45 @@ dump_device() {
 
   write_props_file "$SERIAL" "${PREFIX}_props.txt" "$MODEL"
   CREATED_FILES+=("${PREFIX}_props.txt")
-  if adb -s "$SERIAL" shell dumpsys battery 2>/dev/null | tr -d '\r' > "${PREFIX}_battery.txt" && [ -s "${PREFIX}_battery.txt" ]; then
+  adb -s "$SERIAL" shell dumpsys battery 2>/dev/null \
+    | tr -d '\r' > "${PREFIX}_battery.txt"
+
+  local -a battery_pipe_status=("${PIPESTATUS[@]}")
+
+  if [ "${battery_pipe_status[0]}" -eq 0 ] \
+    && [ "${battery_pipe_status[1]}" -eq 0 ] \
+    && [ -s "${PREFIX}_battery.txt" ]; then
+
     CREATED_FILES+=("${PREFIX}_battery.txt")
   else
+    echo "⚠️ Battery 狀態擷取失敗，略過 _battery.txt。"
     rm -f "${PREFIX}_battery.txt"
   fi
   { echo "serial=$SERIAL"; echo "model=$MODEL"; echo "batterystats_start=$T0"; echo "batterystats_end=$(date '+%Y-%m-%d %H:%M:%S')"; } > "${PREFIX}_meta.txt"
-
-  echo "正在同步擷取 jobscheduler 與 power 狀態..."
-  if adb -s "$SERIAL" shell dumpsys jobscheduler > "${PREFIX}_js.txt" 2>/dev/null && [ -s "${PREFIX}_js.txt" ]; then
-    CREATED_FILES+=("${PREFIX}_js.txt")
-    if [ -n "$PYTHON_BIN" ] && [ -f "jobhist.py" ]; then
-      if "$PYTHON_BIN" jobhist.py "${PREFIX}_js.txt" --min 10 --top 15 > "${PREFIX}_jobhist.txt" 2>/dev/null && [ -s "${PREFIX}_jobhist.txt" ]; then
-        CREATED_FILES+=("${PREFIX}_jobhist.txt")
-      else
-        rm -f "${PREFIX}_jobhist.txt"
-      fi
-    fi
-  else
-    rm -f "${PREFIX}_js.txt"
-  fi
-
-  if adb -s "$SERIAL" shell dumpsys power > "${PREFIX}_power.txt" 2>/dev/null && [ -s "${PREFIX}_power.txt" ]; then
-    CREATED_FILES+=("${PREFIX}_power.txt")
-  else
-    rm -f "${PREFIX}_power.txt"
-  fi
+  CREATED_FILES+=("${PREFIX}_meta.txt")
   
-  if adb -s "$SERIAL" shell dumpsys wifi > "${PREFIX}_wifi.txt" 2>/dev/null && [ -s "${PREFIX}_wifi.txt" ]; then
-    CREATED_FILES+=("${PREFIX}_wifi.txt")
-  else
-    rm -f "${PREFIX}_wifi.txt"
-  fi
+  
+  # Jobscheduler 分析：直接透過管線傳送，不建立原始暫存檔
+local JOBHIST_FILE="${PREFIX}_jobhist.txt"
+
+echo "📊 分析 Jobscheduler..."
+
+if adb -s "$SERIAL" shell dumpsys jobscheduler 2>/dev/null |
+    tr -d '\r' |
+    "$PYTHON_BIN" jobhist.py - --min 10 --top 15 \
+        > "$JOBHIST_FILE"; then
+
+    if [ -s "$JOBHIST_FILE" ]; then
+        CREATED_FILES+=("$JOBHIST_FILE")
+        echo "✅ Jobscheduler 分析完成：$JOBHIST_FILE"
+    else
+        rm -f "$JOBHIST_FILE"
+        echo "⚠️ Jobscheduler 分析沒有產生報告"
+    fi
+else
+    rm -f "$JOBHIST_FILE"
+    echo "⚠️ Jobscheduler 分析失敗"
+fi 
 
   echo "正在產生精華檔與分析報告..."
   if [ -n "$PYTHON_BIN" ] && [ -f "battery_extract.py" ]; then
@@ -980,9 +1059,22 @@ dump_device() {
   fi
 
   if [ -n "$PYTHON_BIN" ] && [ -f "battery.py" ]; then
-    if "$PYTHON_BIN" battery.py -f "${PREFIX}_raw.txt" -n 20 -m --merge-wl --strict-mask --props "${PREFIX}_props.txt" $( [ -s "${PREFIX}_battery.txt" ] && printf -- "--battery-file %s" "${PREFIX}_battery.txt" ) > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
+    local report_args=(
+      -f "${PREFIX}_raw.txt"
+      -n 20
+      -m
+      --merge-wl
+      --strict-mask
+      --props "${PREFIX}_props.txt"
+    )
+    if [ -s "${PREFIX}_battery.txt" ]; then
+      report_args+=(--battery-file "${PREFIX}_battery.txt")
+    fi
+
+    if "$PYTHON_BIN" battery.py "${report_args[@]}" > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
       CREATED_FILES+=("${PREFIX}_report.txt")
     else
+      echo "⚠️ battery.py 分析失敗，未保留 report 檔。"
       rm -f "${PREFIX}_report.txt"
     fi
   fi

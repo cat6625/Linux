@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 jobhist.py - 從 dumpsys jobscheduler 算出每個 job 的實際執行時間，並列出配額（quota）裡的長 session
+版本：v1.3.1 (原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告)
 版本：v1.3.0 (adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選)
 版本：v1.2.1 (新增 adb 讀取 timeout=60 與逾時處理，支援無參數直接透過 adb 讀取)
 版本：v1.2.0 (新增精準信箱遮蔽與 --strict-mask，支援無參數直接透過 adb 讀取)
@@ -141,25 +142,44 @@ def parse_sessions(lines: list[str]) -> list[dict]:
     return out
 
 
+
 def main() -> None:
     global STRICT_MASK
-    ap = argparse.ArgumentParser(description="分析 dumpsys jobscheduler 的 job 執行時間與配額 session")
-    ap.add_argument("file", nargs="?", default=None, help="dumpsys jobscheduler 的輸出檔；省略則透過 adb 直接讀取")
+
+    ap = argparse.ArgumentParser(
+        description="分析 dumpsys jobscheduler 的 job 執行時間與配額 session"
+    )
+    ap.add_argument(
+        "file",
+        nargs="?",
+        default=None,
+        help="輸入檔案；使用 - 代表從標準輸入讀取；省略則透過 adb 直接讀取",
+    )
     ap.add_argument("--pkg", default=None, help="只列名稱含此字串的 job / 套件（不分大小寫）")
     ap.add_argument("--min", type=float, default=0.0, help="只列執行時間 >= N 秒的項目（預設全部）")
     ap.add_argument("--top", type=int, default=20, help="每一節最多列幾筆（預設 20）")
-    ap.add_argument("--strict-mask", action="store_true", help="信箱完整遮成 [EMAIL]（預設保留首尾字元與網域）")
+    ap.add_argument("--strict-mask", action="store_true", help="信箱完整遮成 [EMAIL]")
     ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
-    args = ap.parse_args()
 
+    args = ap.parse_args()
     STRICT_MASK = args.strict_mask
 
-    if args.file:
+    # 讀取 Jobscheduler 原始資料
+    if args.file == "-":
+        # 從 stdin 讀取，不建立暫存檔
+        raw_text = sys.stdin.read()
+        if not raw_text.strip():
+            sys.exit("標準輸入沒有 Jobscheduler 資料。")
+
+    elif args.file:
+        # 從指定檔案讀取
         p = Path(args.file)
         if not p.is_file():
             sys.exit(f"找不到檔案：{args.file}")
         raw_text = p.read_text(encoding="utf-8", errors="replace")
+
     else:
+        # 未指定檔案時，直接透過 ADB 讀取
         try:
             res = subprocess.run(
                 ["adb", "shell", "dumpsys", "jobscheduler"],
@@ -173,10 +193,16 @@ def main() -> None:
             sys.exit("找不到 adb；請指定檔案或確認已安裝 adb。")
         except subprocess.TimeoutExpired:
             sys.exit("ADB 讀取 dumpsys jobscheduler 逾時（60 秒）。")
+
         if res.returncode != 0 or not res.stdout.strip():
-            sys.exit(f"ADB 讀取失敗：{res.stderr.strip() or '無輸出（多裝置時請指定 ANDROID_SERIAL）'}")
+            sys.exit(
+                f"ADB 讀取失敗："
+                f"{res.stderr.strip() or '無輸出（多裝置時請指定 ANDROID_SERIAL）'}"
+            )
+
         raw_text = res.stdout
 
+    # 開始分析
     lines = raw_text.replace("\r", "").splitlines()
     needle = args.pkg.lower() if args.pkg else None
     min_ms = int(args.min * 1000)
@@ -184,35 +210,64 @@ def main() -> None:
     runs = parse_history(lines)
     if needle:
         runs = [r for r in runs if needle in r["service"].lower()]
-    runs = [r for r in runs if (r["duration_ms"] is None or r["duration_ms"] >= min_ms)]
+    runs = [
+        r for r in runs
+        if r["duration_ms"] is None or r["duration_ms"] >= min_ms
+    ]
     runs.sort(key=lambda r: (r["duration_ms"] is None, -(r["duration_ms"] or 0)))
 
     flt = f"，已篩選 ≥{args.min:g} 秒" if args.min > 0 else ""
     reasons = Counter(
-        "(未結束)" if r["duration_ms"] is None else ("jobFinished" if "jobFinished" in r["reason"] else r["reason"].split()[0] if r["reason"].strip() else "(無)")
+        "(未結束)" if r["duration_ms"] is None
+        else ("jobFinished" if "jobFinished" in r["reason"]
+              else r["reason"].split()[0] if r["reason"].strip() else "(無)")
         for r in runs
     )
+
     print(f"=== Job history：執行時間（共 {len(runs)} 筆{flt}，列前 {args.top}）===")
     if not runs:
         print("  查無符合項目（Job history 只保留最近一段時間，較舊的紀錄會被擠掉）。")
-    for r in runs[: args.top]:
+
+    for r in runs[:args.top]:
         dur = fmt_ms(r["duration_ms"]) if r["duration_ms"] is not None else "未結束"
-        print(f"  {dur:>10}｜{fmt_ms(r['start_ago_ms'])} 前開始｜#{r['key']} {r['service']}｜{r['reason']}")
+        print(
+            f"  {dur:>10}｜{fmt_ms(r['start_ago_ms'])} 前開始"
+            f"｜#{r['key']} {r['service']}｜{r['reason']}"
+        )
 
     if reasons:
-        print("  停止原因統計：" + "｜".join(f"{k} {v}" for k, v in reasons.most_common()))
+        print("  停止原因統計：" + "｜".join(
+            f"{k} {v}" for k, v in reasons.most_common()
+        ))
+
     sessions = parse_sessions(lines)
     if needle:
         sessions = [s for s in sessions if needle in s["pkg"].lower()]
-    sessions = [s for s in sessions if s["duration_ms"] >= max(min_ms, 1)]
+    sessions = [
+        s for s in sessions
+        if s["duration_ms"] >= max(min_ms, 1)
+    ]
     sessions.sort(key=lambda s: -s["duration_ms"])
-    print(f"\n=== Quota 的 Saved sessions（共 {len(sessions)} 筆{flt}，列前 {args.top}）===")
+
+    print(
+        f"\n=== Quota 的 Saved sessions"
+        f"（共 {len(sessions)} 筆{flt}，列前 {args.top}）==="
+    )
     if not sessions:
         print("  查無符合項目。")
-    for s in sessions[: args.top]:
-        flag = "  ← 接近 10 分鐘（可能是 JobScheduler 執行逾時；以 Job history 的 timeout 原因確認）" if 590_000 <= s["duration_ms"] <= 620_000 else ""
-        print(f"  {fmt_ms(s['duration_ms']):>10}｜{s['pkg']}｜{s['jobs']} 個 bg job｜elapsed {s['start']}→{s['end']}{flag}")
+
+    for s in sessions[:args.top]:
+        flag = (
+            "  ← 接近 10 分鐘（可能是 JobScheduler 執行逾時；"
+            "以 Job history 的 timeout 原因確認）"
+            if 590_000 <= s["duration_ms"] <= 620_000 else ""
+        )
+        print(
+            f"  {fmt_ms(s['duration_ms']):>10}｜{s['pkg']}"
+            f"｜{s['jobs']} 個 bg job｜elapsed {s['start']}→{s['end']}{flag}"
+        )
 
 
 if __name__ == "__main__":
     main()
+
