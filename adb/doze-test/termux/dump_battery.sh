@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.11
-# 更新日期：2026-11-27
-#
+# 版本資訊：v1.9.12
+# 更新日期：2026-11-29
+# v1.9.12：
+#   - 選單 4) 修正三個問題：
+#     (a) heredoc 搶 stdin（cmd | python3 - <<EOF 時 python 讀不到管道內容），改為 python3 -c
+#     (b) 同一 pid 在 by process / by OOM / by category 等 section 重複出現，改為按 pid 去重並取最大 PSS；
+#         且只解析「Total PSS by process」段（PSS 優先，無 PSS 才回退「Total RSS by process」），
+#         避免 Cached/Dalvik/.so mmap 等分類聚合行混入排名
+#     (c) 螢幕關閉時 Samsung 會掛起 meminfo dump（10s DUMP TIMEOUT），改為偵測超時 → 提示 → sleep 3 → 自動重試一次；
+#         重試仍失敗給出 3 條可操作建議
+#   - 4) 輸出標題標明資料來源（Total PSS 或 Total RSS），避免 M12 這類只給 RSS 的機型被誤讀為 PSS
 # v1.9.11：
 #   - 新增 full-wake-history 開關：互動選單 6)/7)，或 --wake-history-on / --wake-history-off 對所有連線裝置批次執行
 #     （adb shell dumpsys batterystats --enable|--disable full-wake-history）
@@ -57,8 +65,8 @@
 
 set -u
 
-SCRIPT_VERSION="v1.9.11"
-SCRIPT_DATE="2026-11-27"
+SCRIPT_VERSION="v1.9.12"
+SCRIPT_DATE="2026-11-29"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
 AUTO_SCAN_DEFAULT_IPS="${AUTO_SCAN_DEFAULT_IPS:-1}"
@@ -608,8 +616,98 @@ run_quick_command() {
       echo "(exit code: $?)"
       ;;
     4)
-      echo "▶ 執行：dumpsys meminfo Total PSS 前 25 名"
-      adb -s "$target_dev" shell dumpsys meminfo | tr -d '\r' | sed -n '/Total PSS by process:/,$p' | grep -E "^ +[0-9,]+K: .*\(pid [0-9]+\)" | head -n 25
+      echo "▶ 執行：dumpsys meminfo Total PSS 排行（前 25 名 + pearlauncher 定位）"
+      local mem_raw
+      mem_raw=$(adb -s "$target_dev" shell dumpsys meminfo 2>/dev/null | tr -d '\r')
+      if printf '%s\n' "$mem_raw" | grep -q 'DUMP TIMEOUT'; then
+        echo "⚠️  dumpsys meminfo 逾時（螢幕關閉時 Samsung 會掛起 meminfo dump）。"
+        echo "    請先點亮螢幕（或先執行 8) 喚醒），3 秒後自動重試一次..."
+        sleep 3
+        mem_raw=$(adb -s "$target_dev" shell dumpsys meminfo 2>/dev/null | tr -d '\r')
+      fi
+      if [ -z "$mem_raw" ] || printf '%s\n' "$mem_raw" | grep -q 'DUMP TIMEOUT'; then
+        echo "❌ 重試後仍逾時。請確認："
+        echo "   1. 螢幕已點亮且解鎖"
+        echo "   2. 裝置未進入深層 Doze（可先執行 12) 解除強制 Doze）"
+        echo "   3. 必要時改跑：adb -s $target_dev shell dumpsys meminfo -a"
+        echo "(exit code: 1)"
+        return 0
+      fi
+      printf '%s\n' "$mem_raw" | python3 -c '
+import re
+import sys
+
+text = sys.stdin.read()
+lines = text.splitlines()
+
+def find_section(label):
+    start = None
+    for i, ln in enumerate(lines):
+        if re.match(rf"^Total {label} by process:", ln.strip()):
+            start = i + 1
+            break
+    if start is None:
+        return None
+    out = []
+    for ln in lines[start:]:
+        s = ln.strip()
+        if not s or re.match(r"^Total (PSS|RSS) by ", s):
+            break
+        out.append(ln)
+    return out
+
+# PSS 段優先；沒有 PSS 才回退 RSS（Samsung Android 11/12 可能只給 RSS）
+pss = find_section("PSS")
+rss = find_section("RSS")
+if pss:
+    proc_lines, src = pss, "PSS"
+elif rss:
+    proc_lines, src = rss, "RSS"
+else:
+    print("⚠ 未找到 Total PSS by process 或 Total RSS by process 段")
+    print("   請手動確認：adb shell dumpsys meminfo | grep -A 5 \"by process\"")
+    sys.exit(0)
+
+pat = re.compile(r"^\s*([0-9][0-9,]*)\s*K:\s+(.+?)\s*$")
+pid_pat = re.compile(r"\(pid[:\s]+([0-9]+)([^)]*)\)")
+
+best = {}
+for line in proc_lines:
+    mm = pat.match(line)
+    if not mm:
+        continue
+    val = int(mm.group(1).replace(",", ""))
+    body = mm.group(2).strip()
+    pm = pid_pat.search(body)
+    key = "pid:" + pm.group(1) if pm else "name:" + body.split()[0]
+    if key not in best or val > best[key][0]:
+        best[key] = (val, body)
+
+if not best:
+    print("⚠ Total " + src + " by process 段內沒有可解析的 K: 行程行")
+    sys.exit(0)
+
+rows = sorted(best.values(), key=lambda x: x[0], reverse=True)
+total = len(rows)
+
+print(f"（資料來源：Total {src} by process，共 {total} 個唯一行程）")
+targets = []
+for rank, (val, body) in enumerate(rows, 1):
+    is_target = "pearlauncher" in body.lower()
+    if is_target:
+        targets.append((rank, val, body))
+    if rank <= 25 or is_target:
+        mark = "  <-- TARGET (pearlauncher)" if is_target else ""
+        print(f"#{rank:<3} {val:>10,}K : {body}{mark}")
+
+print()
+print("--- pearlauncher 排名摘要 ---")
+if not targets:
+    print("未在行程清單中找到 pearlauncher")
+else:
+    for rank, val, body in targets:
+        print(f"名次: #{rank} / {total} | {src}: {val:,}K ({val / 1024:.1f} MB) | {body}")
+'
       echo "(exit code: ${PIPESTATUS[0]})"
       ;;
     5)
@@ -864,6 +962,12 @@ dump_device() {
     CREATED_FILES+=("${PREFIX}_power.txt")
   else
     rm -f "${PREFIX}_power.txt"
+  fi
+  
+  if adb -s "$SERIAL" shell dumpsys wifi > "${PREFIX}_wifi.txt" 2>/dev/null && [ -s "${PREFIX}_wifi.txt" ]; then
+    CREATED_FILES+=("${PREFIX}_wifi.txt")
+  else
+    rm -f "${PREFIX}_wifi.txt"
   fi
 
   echo "正在產生精華檔與分析報告..."
