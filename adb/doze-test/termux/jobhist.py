@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 jobhist.py - 從 dumpsys jobscheduler 算出每個 job 的實際執行時間，並列出配額（quota）裡的長 session
+版本：v1.3.2 (版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因)
 版本：v1.3.1 (原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告)
 版本：v1.3.0 (adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選)
 版本：v1.2.1 (新增 adb 讀取 timeout=60 與逾時處理，支援無參數直接透過 adb 讀取)
@@ -30,7 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.0"
+__version__ = "v1.3.2"
 
 STRICT_MASK = False
 
@@ -208,6 +209,7 @@ def main() -> None:
     min_ms = int(args.min * 1000)
 
     runs = parse_history(lines)
+    total_runs = len(runs)
     if needle:
         runs = [r for r in runs if needle in r["service"].lower()]
     runs = [
@@ -224,7 +226,7 @@ def main() -> None:
         for r in runs
     )
 
-    print(f"=== Job history：執行時間（共 {len(runs)} 筆{flt}，列前 {args.top}）===")
+    print(f"=== Job history：執行時間（共 {len(runs)} 筆{flt}，篩選前 {total_runs} 筆，列前 {args.top}）===")
     if not runs:
         print("  查無符合項目（Job history 只保留最近一段時間，較舊的紀錄會被擠掉）。")
 
@@ -241,6 +243,8 @@ def main() -> None:
         ))
 
     sessions = parse_sessions(lines)
+    total_sessions = len(sessions)
+    has_quota = any(re.match(r"^QuotaController:\s*$", l) for l in lines)
     if needle:
         sessions = [s for s in sessions if needle in s["pkg"].lower()]
     sessions = [
@@ -251,10 +255,17 @@ def main() -> None:
 
     print(
         f"\n=== Quota 的 Saved sessions"
-        f"（共 {len(sessions)} 筆{flt}，列前 {args.top}）==="
+        f"（共 {len(sessions)} 筆{flt}，篩選前 {total_sessions} 筆，列前 {args.top}）==="
     )
     if not sessions:
         print("  查無符合項目。")
+        if total_sessions == 0:
+            print(
+                "  （未解析到任何 session："
+                + ("找不到 QuotaController 區段，可能此機型／版本沒有輸出" if not has_quota
+                   else "有 QuotaController 區段但沒有符合格式的 Saved sessions，可能確實沒有，或該版本格式不同；需原文確認")
+                + "）"
+            )
 
     for s in sessions[:args.top]:
         flag = (

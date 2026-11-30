@@ -30,7 +30,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.0"
+__version__ = "v1.3.1"
 
 STRICT_MASK = False
 

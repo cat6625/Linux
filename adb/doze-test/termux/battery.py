@@ -110,8 +110,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.2.6"
-__date__ = "2026-11-27"
+__version__ = "v1.2.7"
+__date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
 STATS_NEXT_HEADER = "Statistics since last unplugged:"
@@ -762,13 +762,18 @@ def fmt_rate(
     hours: float | None,
     est_cap: float | None = None,
     learned_cap: float | None = None,
+    counter_cap: float | None = None,
 ) -> str:
     if mah is None or hours is None or hours <= 0:
         return "N/A"
     rate = mah / hours
     parts: list[str] = []
+    if counter_cap and counter_cap > 0:
+        parts.append(f"counter 基準 {rate / counter_cap * 100:.2f}%/h（跨次比較以此為準）")
     if est_cap and est_cap > 0:
-        parts.append(f"標準 {rate / est_cap * 100:.2f}%/h")
+        if not (counter_cap and abs(est_cap - counter_cap) < 1):
+            lbl = f"估計容量 {est_cap:.0f}" if counter_cap else "標準"
+            parts.append(f"{lbl} {rate / est_cap * 100:.2f}%/h")
     if learned_cap and learned_cap > 0 and learned_cap != est_cap:
         parts.append(f"學習 {rate / learned_cap * 100:.2f}%/h")
     if parts:
@@ -927,6 +932,63 @@ def multiuser_note(names: list[str]) -> str | None:
         "它們是同一個 appId 的不同副本，不是不同程式；加總前請先合併。"
     )
 
+def charge_counter_ratio(text: str) -> dict | None:
+    """用 BattActionChangedLogBuffer 的「充電中」連續取樣，比較 counter 增量與 current_avg 對時間的積分。
+    ratio = counter Δ / 電流積分；≈1 代表 counter 為真實 mAh，明顯 <1 代表 counter 是縮放值。
+    取樣需 status=2、間隔 ≤10 分鐘、至少 5 筆、電量上升 ≥5%；否則回傳 None（安全略過）。"""
+    import datetime as _dt
+    rows = []
+    for m in re.finditer(r"^(\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\s+Sending ACTION_BATTERY_CHANGED:\s*(.*)$", text, re.M):
+        body = m.group(2)
+        try:
+            kv = dict(re.findall(r"(\w+):(-?[\w.]+)", body))
+            ts = m.group(1)
+            fmt = "%m-%d %H:%M:%S.%f" if "." in ts else "%m-%d %H:%M:%S"
+            t = _dt.datetime.strptime("2000-" + ts, "%Y-" + fmt)
+            rows.append((t, int(kv["status"]), int(kv["level"]), int(kv["cc"]), int(kv["current_avg"])))
+        except (KeyError, ValueError):
+            continue
+    best = None
+    seg: list = []
+    def flush():
+        nonlocal best
+        if len(seg) >= 5 and seg[-1][2] - seg[0][2] >= 5:
+            integ = 0.0
+            for a, b in zip(seg, seg[1:]):
+                integ += (a[4] + b[4]) / 2.0 * (b[0] - a[0]).total_seconds() / 3600.0
+            dcc = (seg[-1][3] - seg[0][3]) / 1000.0
+            if integ > 50 and dcc > 0:
+                cand = {"ratio": dcc / integ, "dcc": dcc, "integ": integ, "dl": seg[-1][2] - seg[0][2], "n": len(seg)}
+                if best is None or cand["dl"] > best["dl"]:
+                    best = cand
+    for r in rows:
+        if r[1] != 2 or r[4] <= 0:
+            flush(); seg = []
+            continue
+        if seg and (r[0] - seg[-1][0]).total_seconds() > 600:
+            flush(); seg = []
+        seg.append(r)
+    flush()
+    return best
+
+
+def counter_unit_mah(info: dict) -> float | None:
+    """charge counter 取樣全為某單位（mAh）整數倍且 ≈ 電量千分比 × 單位 時回傳該單位（每 1‰）。"""
+    from math import gcd
+    lvl, cnt = info.get("level"), info.get("counter_uah")
+    samples = [c for c in info.get("cc_samples", []) if c > 0]
+    if cnt:
+        samples = samples + [cnt]
+    if len(samples) < 3 or not lvl or not cnt:
+        return None
+    g = 0
+    for c in samples:
+        g = gcd(g, c)
+    if g >= 1000 and abs(cnt / g / 10.0 - lvl) <= 2:
+        return g / 1000.0
+    return None
+
+
 def parse_dumpsys_battery(text: str) -> dict:
     """Samsung 與 AOSP 的 dumpsys battery；每個欄位缺少都安全略過。"""
     out: dict = {}
@@ -942,6 +1004,7 @@ def parse_dumpsys_battery(text: str) -> dict:
     out["cycle_log"] = sorted(set(re.findall(r"\bcycle_count:(-?\d+)", text)))
     cur = [int(x) for x in re.findall(r"\bcurrent_avg:(-?\d+)", text)]
     out["current_avg"] = cur
+    out["charge_ratio"] = charge_counter_ratio(text)
     for key, pat in (
         ("protect_mode", r"mProtectBatteryMode:\s*(\S+)"),
         ("protect_threshold", r"mProtectionThreshold:\s*(\S+)"),
@@ -961,8 +1024,10 @@ def battery_service_lines(info: dict) -> list[str]:
     from math import gcd
     lines: list[str] = []
     lvl, cnt = info.get("level"), info.get("counter_uah")
-    if lvl and cnt:
+    if lvl and cnt and lvl >= 10:
         lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh → 每 1% ≈ {cnt / 1000 / lvl:.1f} mAh（隱含 100% ≈ {cnt / 1000 / lvl * 100:.0f} mAh）")
+    elif lvl and cnt:
+        lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh（電量 < 10%：UI 電量與 counter 在低端有偏移，不換算每 1% 與滿電容量）")
     samples = [c for c in info.get("cc_samples", []) if c > 0]
     if cnt:
         samples = samples + [cnt]
@@ -978,6 +1043,18 @@ def battery_service_lines(info: dict) -> list[str]:
                     f"※ counter ≈ 電量千分比 × {g / 1000:g} mAh（每 1% = {g / 100:g} mAh，100% = {g * 1000 / 1000:.0f} mAh）：推論這是回報端以固定容量換算的值，"
                     "不是實測容量；mAh 與 mAh/h 以此為單位，與設定檔容量（Rated/Typical）無法直接互換。"
                 )
+    cr = info.get("charge_ratio")
+    if cr:
+        if cr["ratio"] < 0.9:
+            tail = f"counter 明顯小於電流積分，較像縮放值；若成立，真實 mA ≈ 報告 mAh/h ÷ {cr['ratio']:.2f}（約 ×{1 / cr['ratio']:.2f}）"
+        elif cr["ratio"] <= 1.1:
+            tail = "counter 與電流積分一致，mAh 可視為真實值"
+        else:
+            tail = "counter 大於電流積分，電流欄位可能偏低，不做換算"
+        lines.append(
+            f"充電段實測：電量 +{cr['dl']}%（{cr['n']} 筆）｜counter Δ {cr['dcc']:.0f} mAh ÷ 電流積分 {cr['integ']:.0f} mAh = {cr['ratio']:.2f}｜{tail}"
+            "（單一充電段、current_avg 為瞬時值，僅作推論；需另一段不同區間／電流的充電確認）"
+        )
     prot = []
     if info.get("protect_mode") is not None:
         prot.append(f"mProtectBatteryMode={info['protect_mode']}")
@@ -1320,7 +1397,15 @@ def main() -> None:
                                       encoding="utf-8", errors="replace", timeout=15).stdout
         except (OSError, subprocess.SubprocessError):
             bat_text = ""
-    bat_lines = battery_service_lines(parse_dumpsys_battery(bat_text)) if bat_text else []
+    bat_info = parse_dumpsys_battery(bat_text) if bat_text else {}
+    bat_lines = battery_service_lines(bat_info) if bat_text else []
+    _u = counter_unit_mah(bat_info) if bat_info else None
+    if _u:
+        counter_cap = _u * 1000.0
+    elif hinfo and hinfo["reliable"] and est_cap and abs(hinfo["per1"] * 100 / est_cap - 1) > 0.08:
+        counter_cap = hinfo["per1"] * 100.0
+    else:
+        counter_cap = None
     if bat_lines:
         print("\n=== 電池服務狀態（dumpsys battery）===")
         for ln in bat_lines:
@@ -1366,13 +1451,29 @@ def main() -> None:
             if aligned:
                 if hinfo and hinfo["coverage"] >= 0.95 and abs(hinfo["dc"] - discharge) <= max(3.0, discharge * 0.01):
                     print(
-                        "※ Discharge = 模型估算，且與 Battery History 的 charge counter 下降量一致："
+                        "※ Discharge 與功耗模型估算相同，且與 Battery History 的 charge counter 下降量一致："
                         "Discharge 是量測值，模型已被校正到該值，「模型 ÷ Discharge = 100%」不代表模型準確。"
                     )
                 elif hinfo and hinfo["coverage"] < 0.95:
-                    print("※ Discharge = 模型估算；Battery History 只涵蓋部分統計期間，無法確認哪一個是量測值。")
+                    print("※ Battery History 只涵蓋部分統計期間，無法用 history 判定 Discharge 是量測值或模型值。")
                 else:
                     print("※ Discharge 與功耗模型估算相同（Android 13+ 常見）；本檔無法判斷哪一個是量測值，不能用 100% 當作模型準確的證據。")
+            def _pm(label: str) -> float | None:
+                raw = find_raw_line(summary, label)
+                mm = re.match(r"(\d+(?:\.\d+)?)\b", raw) if raw else None
+                return float(mm.group(1)) if mm else None
+            pm_on = _pm("Amount discharged permil while screen on")
+            pm_off = _pm("Amount discharged permil while screen off")
+            pm_doze = _pm("Amount discharged permil while screen doze") or 0.0
+            if _u and pm_on is not None and pm_off is not None and discharge > 0:
+                pm_mah = (pm_on + pm_off + pm_doze) * _u
+                if abs(pm_mah - discharge) <= max(discharge * 0.03, 2 * _u):
+                    print(
+                        f"※ 千分比檢查：放電 {pm_on + pm_off + pm_doze:.0f}‰ × 每‰ {_u:g} mAh = {pm_mah:.0f} mAh，與 Discharge {discharge:.0f} 一致"
+                        "（差 ≤3%）→ Discharge 由 charge counter 下降量得出（量測值），不是功耗模型。"
+                    )
+                else:
+                    print(f"※ 千分比檢查：{pm_mah:.0f} mAh 與 Discharge {discharge:.0f} 差 {pm_mah - discharge:+.0f} mAh（>3%），Discharge 來源無法確認。")
             scale_printed = False
             ref_cap = prof[0] if prof else est_cap
             if hinfo and hinfo["reliable"] and ref_cap and act_hi > 0 and abs(hinfo["cap100"] / ref_cap - 1) > 0.08:
@@ -1476,7 +1577,7 @@ def main() -> None:
             elif max_learned and abs(max_learned / hinfo["cap100"] - 1) > 0.08:
                 print(
                     f"※ 學習容量 {max_learned:.0f} mAh 與 charge counter 換算的滿電容量 {hinfo['cap100']:.0f} mAh 差 "
-                    f"{(max_learned / hinfo['cap100'] - 1) * 100:+.0f}%：兩者互相不吻合，不能據此判定電池健康度（需充放電實測或 charge counter 長期紀錄）。"
+                    f"{(max_learned / hinfo['cap100'] - 1) * 100:+.0f}%：" + ("counter 為固定單位的縮放值，不能與設定檔／學習容量直接比較，也不能據此判定電池健康度（見「充電段實測」比值）。" if counter_cap and _u else "兩者互相不吻合，不能據此判定電池健康度（需充放電實測或 charge counter 長期紀錄）。")
                 )
             tail = history_windows(hist, hinfo["per1"])
             if tail:
@@ -1492,20 +1593,12 @@ def main() -> None:
     if screen_on_mah is not None and screen_on_hours:
         print(
             f"亮屏（Screen on）：{screen_on_mah:.0f} mAh / {screen_on_hours:.2f} h"
-            f" -> {fmt_rate(screen_on_mah, screen_on_hours, est_cap, max_learned)}"
+            f" -> {fmt_rate(screen_on_mah, screen_on_hours, est_cap, max_learned, counter_cap)}"
         )
     if screen_off_mah is not None and screen_off_hours:
         print(
             f"熄屏（Screen off）：{screen_off_mah:.0f} mAh / {screen_off_hours:.2f} h"
-            f" -> {fmt_rate(screen_off_mah, screen_off_hours, est_cap, max_learned)}"
-        )
-    if (
-        hinfo and hinfo["reliable"] and est_cap and abs(hinfo["per1"] * 100 / est_cap - 1) > 0.08
-        and screen_off_mah is not None and screen_off_hours
-    ):
-        print(
-            f"熄屏以 charge counter 每 1%（{hinfo['per1']:.1f} mAh）換算：{screen_off_mah / screen_off_hours / hinfo['per1']:.2f}%/h"
-            "（估計容量與 counter 的每 1% 不一致時，以此為準；上列標準／學習 %/h 以估計／學習容量換算）"
+            f" -> {fmt_rate(screen_off_mah, screen_off_hours, est_cap, max_learned, counter_cap)}"
         )
     if screen_on_hours is not None and screen_on_hours < 0.5:
         print(f"※ 亮屏時間只有 {screen_on_hours * 60:.0f} 分鐘，亮屏耗電率不具代表性。")
@@ -1519,7 +1612,7 @@ def main() -> None:
             f"（佔熄屏 {fmt_pct(screen_off_uptime_hours, screen_off_hours)}；raw 以總電池時長為分母 {fmt_pct(screen_off_uptime_hours, battery_hours)}）"
         )
     if (est_cap or max_learned) and (screen_on_mah is not None or screen_off_mah is not None):
-        print("※ 註：標準 %/h 以估計容量換算；若 charge counter 每 1% 的 mAh 與估計容量不一致（見「容量對照」），%/h 會失真，跨機型請優先比對 mAh/h。")
+        print("※ 註：「估計容量」每份 dump 可能不同（同機 5830／4500 都出現過），不同次 %/h 不可直接比；請看 counter 基準 %/h 或 mAh/h。")
 
     print("\n=== 待機、Doze 與喚醒細節 ===")
     if light_doze_mah is not None:

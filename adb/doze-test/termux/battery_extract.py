@@ -2,8 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 battery_extract.py - 從 dumpsys batterystats 擷取精華並遮蔽識別資訊，方便分享給 AI 分析
-版本：v2.3.0
-日期：2026-11-27
+版本：v2.3.1
+日期：2026-11-30
+
+v2.3.1：
+- 第 7 節：charge= 是整數 mAh、真實步進約 4.5，單筆 Δ（4／5）會讓 mAh/h 出現 240／300／480／600 的階梯假象；
+  改為合併到約 1% 級距再算速率，並註明量化誤差
+- 第 7 節：下降 < 5% 時不換算「每 1% / 隱含滿電」（受級距邊界影響）
 
 v2.3.0：
 - 耗電排名固定保留系統列（Idle / Screen / Wifi / Over-counted / Unaccounted ...），不再因排名被省略
@@ -30,8 +35,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = "v2.3.0"
-__date__ = "2026-11-27"
+__version__ = "v2.3.1"
+__date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
 STATS_END_MARKERS = ("Statistics since last unplugged:",)
@@ -338,19 +343,47 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
     out: list[str] = []
     (l0, c0, t0), (l1, c1, t1) = samples[0], samples[-1]
     dl, dc, dt = l0 - l1, c0 - c1, t1 - t0
+    per1 = None
     if dl > 0 and dt > 0:
-        out.append(
-            f"  起訖：L{l0} {c0} mAh → L{l1} {c1} mAh｜下降 {dc} mAh / {dl}% / {dt:.2f} h"
-            f"｜每 1% ≈ {dc / dl:.1f} mAh（隱含滿電 ≈ {dc / dl * 100:.0f} mAh）｜平均 {dc / dt:.1f} mAh/h"
-        )
+        if dl >= 5:
+            per1 = dc / dl
+            out.append(
+                f"  起訖：L{l0} {c0} mAh → L{l1} {c1} mAh｜下降 {dc} mAh / {dl}% / {dt:.2f} h"
+                f"｜每 1% ≈ {per1:.1f} mAh（隱含滿電 ≈ {per1 * 100:.0f} mAh）｜平均 {dc / dt:.1f} mAh/h"
+            )
+        else:
+            out.append(
+                f"  起訖：L{l0} {c0} mAh → L{l1} {c1} mAh｜下降 {dc} mAh / {dl}% / {dt:.2f} h｜平均 {dc / dt:.1f} mAh/h"
+                "（電量變化 < 5%，每 1% 與滿電容量受級距邊界影響，不換算）"
+            )
+    out.append(
+        "  ※ charge= 為整數 mAh（真實步進約 4.5），單筆 Δ 有約 ±11% 量化誤差；以下已合併到約 1% 級距再算速率，"
+        "速率為該視窗平均值，視窗短（< 0.05 h）者仍只具量級參考。"
+    )
+    thr = (per1 * 0.9) if per1 else None
     rows = []
-    for a, b in zip(samples, samples[1:]):
-        h = b[2] - a[2]
-        d = a[1] - b[1]
+    anchor = samples[0]
+    last = samples[0]
+    n = 0
+    for sp in samples[1:]:
+        n += 1
+        last = sp
+        d = anchor[1] - sp[1]
+        if thr is not None and d < thr:
+            continue
+        if thr is None and n < 5:
+            continue
+        h = sp[2] - anchor[2]
         rate = f"{d / h:.1f}" if h > 0 else "N/A"
-        rows.append(f"  L{b[0]} {b[1]} mAh @ +{b[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h")
+        rows.append(f"  L{sp[0]} {sp[1]} mAh @ +{sp[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆）")
+        anchor, n = sp, 0
+    if n and anchor is not last:
+        d = anchor[1] - last[1]
+        h = last[2] - anchor[2]
+        rate = f"{d / h:.1f}" if h > 0 else "N/A"
+        rows.append(f"  L{last[0]} {last[1]} mAh @ +{last[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆，未滿 1% 級距）")
     if len(rows) > max_rows:
-        out.append(f"  ...（僅列最後 {max_rows} 級，前面省略 {len(rows) - max_rows} 級）")
+        out.append(f"  ...（僅列最後 {max_rows} 個級距視窗，前面省略 {len(rows) - max_rows} 個）")
         rows = rows[-max_rows:]
     return out + rows
 
