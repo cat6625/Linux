@@ -110,7 +110,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.2.7"
+__version__ = "v1.2.8"
 __date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -1400,6 +1400,7 @@ def main() -> None:
     bat_info = parse_dumpsys_battery(bat_text) if bat_text else {}
     bat_lines = battery_service_lines(bat_info) if bat_text else []
     _u = counter_unit_mah(bat_info) if bat_info else None
+    discharge_measured = False
     if _u:
         counter_cap = _u * 1000.0
     elif hinfo and hinfo["reliable"] and est_cap and abs(hinfo["per1"] * 100 / est_cap - 1) > 0.08:
@@ -1468,6 +1469,7 @@ def main() -> None:
             if _u and pm_on is not None and pm_off is not None and discharge > 0:
                 pm_mah = (pm_on + pm_off + pm_doze) * _u
                 if abs(pm_mah - discharge) <= max(discharge * 0.03, 2 * _u):
+                    discharge_measured = True
                     print(
                         f"※ 千分比檢查：放電 {pm_on + pm_off + pm_doze:.0f}‰ × 每‰ {_u:g} mAh = {pm_mah:.0f} mAh，與 Discharge {discharge:.0f} 一致"
                         "（差 ≤3%）→ Discharge 由 charge counter 下降量得出（量測值），不是功耗模型。"
@@ -1479,7 +1481,21 @@ def main() -> None:
             if hinfo and hinfo["reliable"] and ref_cap and act_hi > 0 and abs(hinfo["cap100"] / ref_cap - 1) > 0.08:
                 lo_p, hi_p = act_lo / ref_cap * 100.0, act_hi / ref_cap * 100.0
                 direction = "高估" if hinfo["cap100"] < ref_cap else "低估"
-                print(
+                _cr = bat_info.get("charge_ratio") if bat_info else None
+                if _u:
+                    msg = (
+                        f"※ counter 滿標 {_u * 1000:.0f} mAh（每‰ {_u:g} mAh × 1000）是設定檔容量 {ref_cap:.0f} 的 {_u * 1000 / ref_cap * 100:.0f}%："
+                        f"「actual（電量% × 設定檔容量）{act_lo:.0f}–{act_hi:.0f} mAh」與 counter 單位的 Discharge {discharge:.0f} mAh 基準不同，不可直接相減，也無法單憑這兩個數字判斷哪個接近真實 mAh（兩者互為固定倍數）。"
+                    )
+                    if _cr and _cr["ratio"] > 0:
+                        conv = discharge / _cr["ratio"]
+                        inside = act_lo * 0.97 <= conv <= act_hi * 1.03
+                        msg += f"充電段比值 {_cr['ratio']:.2f} → 若 counter 為縮放值，Discharge ÷ {_cr['ratio']:.2f} ≈ {conv:.0f} mAh（{'落在' if inside else '不在'} actual 區間內；單一充電段，僅作推論）。"
+                    else:
+                        msg += "本份 battery.txt 沒有充電段，無法換算；需含一段充電紀錄的 battery.txt 才能判斷。"
+                    print(msg + "跨次比較請用 counter 基準 %/h 或 mAh/h。")
+                else:
+                  print(
                     f"※ 顯示 100% 對應的 charge counter 約 {hinfo['cap100']:.0f} mAh（每 1% ≈ {hinfo['per1']:.1f} mAh），"
                     f"是設定檔容量 {ref_cap:.0f} 的 {hinfo['cap100'] / ref_cap * 100:.0f}%：「actual = 電量% × 設定檔容量」會{direction}；"
                     f"以 history 每 1% 重算 actual ≈ {lo_p * hinfo['per1']:.0f}–{hi_p * hinfo['per1']:.0f} mAh。"
@@ -1554,7 +1570,7 @@ def main() -> None:
             cap_hi = discharge / (lo_p / 100.0) if lo_p > 0 else None
             cap_lo = discharge / (hi_p / 100.0)
             rng = f"{cap_lo:.0f}–{cap_hi:.0f}" if cap_hi else f"≥ {cap_lo:.0f}"
-            print(f"電量下降 {lo_p}–{hi_p}%｜Discharge {discharge:.0f} mAh → 隱含滿電容量 {rng} mAh（以 Discharge 換算；Discharge 若為模型值則不可靠）")
+            print(f"電量下降 {lo_p}–{hi_p}%｜Discharge {discharge:.0f} mAh → 隱含滿電容量 {rng} mAh（以 Discharge 換算" + ("；已由千分比檢查確認為量測值" if discharge_measured else "；Discharge 若為模型值則不可靠") + "）")
         if hinfo:
             print(
                 f"Battery History：L{hinfo['l0']} {hinfo['c0']} mAh → L{hinfo['l1']} {hinfo['c1']} mAh｜下降 {hinfo['dc']} mAh / {hinfo['dl']}% / {hinfo['dt']:.2f} h"
@@ -1577,7 +1593,7 @@ def main() -> None:
             elif max_learned and abs(max_learned / hinfo["cap100"] - 1) > 0.08:
                 print(
                     f"※ 學習容量 {max_learned:.0f} mAh 與 charge counter 換算的滿電容量 {hinfo['cap100']:.0f} mAh 差 "
-                    f"{(max_learned / hinfo['cap100'] - 1) * 100:+.0f}%：" + ("counter 為固定單位的縮放值，不能與設定檔／學習容量直接比較，也不能據此判定電池健康度（見「充電段實測」比值）。" if counter_cap and _u else "兩者互相不吻合，不能據此判定電池健康度（需充放電實測或 charge counter 長期紀錄）。")
+                    f"{(max_learned / hinfo['cap100'] - 1) * 100:+.0f}%：" + ("counter 為固定單位的縮放值，不能與設定檔／學習容量直接比較，也不能據此判定電池健康度" + ("（見「充電段實測」比值）" if (bat_info and bat_info.get("charge_ratio")) else "（本份無充電段可驗證）") + "。" if counter_cap and _u else "兩者互相不吻合，不能據此判定電池健康度（需充放電實測或 charge counter 長期紀錄）。")
                 )
             tail = history_windows(hist, hinfo["per1"])
             if tail:

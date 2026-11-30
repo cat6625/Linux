@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 """
 battery_extract.py - 從 dumpsys batterystats 擷取精華並遮蔽識別資訊，方便分享給 AI 分析
-版本：v2.3.1
+版本：v2.3.2
 日期：2026-11-30
+
+v2.3.2：第 7 節視窗標籤改為「起始級距→結束級距」（視窗依約 1% mAh 切分，不一定落在級距邊界，原標籤會出現重複 L71）
 
 v2.3.1：
 - 第 7 節：charge= 是整數 mAh、真實步進約 4.5，單筆 Δ（4／5）會讓 mAh/h 出現 240／300／480／600 的階梯假象；
@@ -35,7 +37,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = "v2.3.1"
+__version__ = "v2.3.2"
 __date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -375,13 +377,13 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
             continue
         h = sp[2] - anchor[2]
         rate = f"{d / h:.1f}" if h > 0 else "N/A"
-        rows.append(f"  L{sp[0]} {sp[1]} mAh @ +{sp[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆）")
+        rows.append(f"  L{anchor[0]}→L{sp[0]} {sp[1]} mAh @ +{sp[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆）")
         anchor, n = sp, 0
     if n and anchor is not last:
         d = anchor[1] - last[1]
         h = last[2] - anchor[2]
         rate = f"{d / h:.1f}" if h > 0 else "N/A"
-        rows.append(f"  L{last[0]} {last[1]} mAh @ +{last[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆，未滿 1% 級距）")
+        rows.append(f"  L{anchor[0]}→L{last[0]} {last[1]} mAh @ +{last[2]:.2f} h｜Δ{d} mAh / {h:.2f} h = {rate} mAh/h（{n} 筆，未滿 1% 級距）")
     if len(rows) > max_rows:
         out.append(f"  ...（僅列最後 {max_rows} 個級距視窗，前面省略 {len(rows) - max_rows} 個）")
         rows = rows[-max_rows:]

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 jobhist.py - 從 dumpsys jobscheduler 算出每個 job 的實際執行時間，並列出配額（quota）裡的長 session
-版本：v1.3.2 (版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因)
+版本：v1.3.2 (套件彙總依 REG／EJ 分列；Quota 標題改認真機格式 Timer<REG>{<0>pkg} / Timer<EJ>{<0>pkg}——原 regex 只認 Timer{<0>pkg}，導致 Saved sessions 永遠 0 筆；新增 REG/EJ 標示、「多久前結束」、套件彙總；QuotaController 標題允許縮排——真機為縮排 2 格，原本找不到而退回解析全檔；版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因)
 版本：v1.3.1 (原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告)
 版本：v1.3.0 (adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選)
 版本：v1.2.1 (新增 adb 讀取 timeout=60 與逾時處理，支援無參數直接透過 adb 讀取)
@@ -38,7 +38,11 @@ STRICT_MASK = False
 HIST_RE = re.compile(
     r"^\s*-(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(\d+)ms\s+(START-P|START|STOP-P|STOP):\s+#(\S+)\s+(\S+)(?:\s+(.*))?$"
 )
-TIMER_RE = re.compile(r"Timer\{<(\d+)>([\w.]+)\}")
+# 真機格式：Timer<REG>{<0>pkg}（一般配額，Saved events）、Timer<EJ>{<0>pkg}（expedited，Saved sessions）；舊格式 Timer{<0>pkg} 也相容
+# (?<![A-Za-z]) 排除 TopAppTimer{...}
+TIMER_RE = re.compile(r"(?<![A-Za-z])Timer(?:<(\w+)>)?\{<(\d+)>([\w.]+)\}")
+TOPAPP_RE = re.compile(r"TopAppTimer\{")
+ELAPSED_RE = re.compile(r"Current elapsed time:\s*(\d+)")
 SESSION_RE = re.compile(r"^\s*(\d+)\s*->\s*(\d+)\s*\((\d+)\),\s*(\d+)\s*bg jobs")
 
 
@@ -121,27 +125,38 @@ def parse_history(lines: list[str]) -> list[dict]:
     return runs
 
 
-def parse_sessions(lines: list[str]) -> list[dict]:
+def parse_sessions(lines: list[str]) -> tuple[list[dict], int | None]:
+    """回傳 (sessions, 當時 elapsed ms)。時間單位為毫秒；kind 為 REG（一般配額）或 EJ（expedited）。"""
     out: list[dict] = []
     cur: str | None = None
-    # 只解析最後一個頂層 QuotaController 區段（前面的 QuotaController 是 Settings 設定值）
-    q_start = max((i for i, l in enumerate(lines) if re.match(r"^QuotaController:\s*$", l)), default=0)
+    kind = "REG"
+    # 只解析最後一個 QuotaController 區段（前面的 QuotaController 是 Settings 設定值；真機標題縮排 2 格）
+    q_start = max((i for i, l in enumerate(lines) if re.match(r"^\s*QuotaController:\s*$", l)), default=0)
+    now_ms: int | None = None
     for l in lines[q_start:]:
+        e = ELAPSED_RE.search(l)
+        if e and now_ms is None:
+            now_ms = int(e.group(1))
+            continue
+        if TOPAPP_RE.search(l):
+            cur = None
+            continue
         t = TIMER_RE.search(l)
         if t:
-            cur = f"<{t.group(1)}>{t.group(2)}"
+            kind = t.group(1) or "REG"
+            cur = f"<{t.group(2)}>{t.group(3)}"
             continue
         m = SESSION_RE.match(l)
         if m and cur:
             out.append({
                 "pkg": cur,
+                "kind": kind,
                 "start": int(m.group(1)),
                 "end": int(m.group(2)),
                 "duration_ms": int(m.group(3)),
                 "jobs": int(m.group(4)),
             })
-    return out
-
+    return out, now_ms
 
 
 def main() -> None:
@@ -242,9 +257,9 @@ def main() -> None:
             f"{k} {v}" for k, v in reasons.most_common()
         ))
 
-    sessions = parse_sessions(lines)
+    sessions, now_ms = parse_sessions(lines)
     total_sessions = len(sessions)
-    has_quota = any(re.match(r"^QuotaController:\s*$", l) for l in lines)
+    has_quota = any(re.match(r"^\s*QuotaController:\s*$", l) for l in lines)
     if needle:
         sessions = [s for s in sessions if needle in s["pkg"].lower()]
     sessions = [
@@ -273,10 +288,31 @@ def main() -> None:
             "以 Job history 的 timeout 原因確認）"
             if 590_000 <= s["duration_ms"] <= 620_000 else ""
         )
+        ago = f"｜{fmt_ms(now_ms - s['end'])} 前結束" if now_ms is not None and now_ms >= s["end"] else ""
         print(
-            f"  {fmt_ms(s['duration_ms']):>10}｜{s['pkg']}"
-            f"｜{s['jobs']} 個 bg job｜elapsed {s['start']}→{s['end']}{flag}"
+            f"  {fmt_ms(s['duration_ms']):>10}｜{s['kind']} {s['pkg']}"
+            f"｜{s['jobs']} 個 bg job{ago}｜elapsed {s['start']}→{s['end']}{flag}"
         )
+
+    # 套件彙總：Quota 視窗（約 24 小時）內各套件累計執行時間（含未達 --min 的短 session，依總時間排序）
+    all_sessions, _ = parse_sessions(lines)
+    if needle:
+        all_sessions = [x for x in all_sessions if needle in x["pkg"].lower()]
+    agg: dict[str, dict] = {}
+    for x in all_sessions:
+        a = agg.setdefault(f"{x['kind']} {x['pkg']}", {"ms": 0, "n": 0, "jobs": 0, "max": 0})
+        a["ms"] += x["duration_ms"]
+        a["n"] += 1
+        a["jobs"] += x["jobs"]
+        a["max"] = max(a["max"], x["duration_ms"])
+    if agg:
+        span = ""
+        if all_sessions:
+            span_ms = max(x["end"] for x in all_sessions) - min(x["start"] for x in all_sessions)
+            span = f"，紀錄跨度約 {fmt_ms(span_ms)}"
+        print(f"\n=== Quota 套件彙總（累計執行時間，不受 --min 篩選{span}，列前 {args.top}）===")
+        for pkg, a in sorted(agg.items(), key=lambda kv: -kv[1]["ms"])[:args.top]:
+            print(f"  {fmt_ms(a['ms']):>10}｜{pkg}｜{a['n']} 次 session｜{a['jobs']} 個 bg job｜單次最長 {fmt_ms(a['max'])}")
 
 
 if __name__ == "__main__":
