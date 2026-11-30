@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 jobhist.py - 從 dumpsys jobscheduler 算出每個 job 的實際執行時間，並列出配額（quota）裡的長 session
+版本：v1.3.3 (Quota 旗標由「590–620 秒」放寬為「≥590 秒」，超過 10 分鐘的 session 也會標示（M12 實測出現 14.0 分鐘）)
 版本：v1.3.2 (套件彙總依 REG／EJ 分列；Quota 標題改認真機格式 Timer<REG>{<0>pkg} / Timer<EJ>{<0>pkg}——原 regex 只認 Timer{<0>pkg}，導致 Saved sessions 永遠 0 筆；新增 REG/EJ 標示、「多久前結束」、套件彙總；QuotaController 標題允許縮排——真機為縮排 2 格，原本找不到而退回解析全檔；版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因)
 版本：v1.3.1 (原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告)
 版本：v1.3.0 (adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選)
@@ -31,7 +32,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.2"
+__version__ = "v1.3.3"
 
 STRICT_MASK = False
 
@@ -283,11 +284,18 @@ def main() -> None:
             )
 
     for s in sessions[:args.top]:
-        flag = (
-            "  ← 接近 10 分鐘（可能是 JobScheduler 執行逾時；"
-            "以 Job history 的 timeout 原因確認）"
-            if 590_000 <= s["duration_ms"] <= 620_000 else ""
-        )
+        if s["duration_ms"] > 620_000:
+            flag = (
+                "  ← 超過 10 分鐘（高於一般 job 逾時；可能是多個 job 接續、expedited／user-initiated job，"
+                "或逾時未被及時終止；需以 Job history 的停止原因確認）"
+            )
+        elif s["duration_ms"] >= 590_000:
+            flag = (
+                "  ← 接近 10 分鐘（可能是 JobScheduler 執行逾時；"
+                "以 Job history 的 timeout 原因確認）"
+            )
+        else:
+            flag = ""
         ago = f"｜{fmt_ms(now_ms - s['end'])} 前結束" if now_ms is not None and now_ms >= s["end"] else ""
         print(
             f"  {fmt_ms(s['duration_ms']):>10}｜{s['kind']} {s['pkg']}"

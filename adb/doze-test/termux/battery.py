@@ -110,7 +110,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.2.8"
+__version__ = "v1.2.9"
 __date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -1466,16 +1466,20 @@ def main() -> None:
             pm_on = _pm("Amount discharged permil while screen on")
             pm_off = _pm("Amount discharged permil while screen off")
             pm_doze = _pm("Amount discharged permil while screen doze") or 0.0
-            if _u and pm_on is not None and pm_off is not None and discharge > 0:
-                pm_mah = (pm_on + pm_off + pm_doze) * _u
-                if abs(pm_mah - discharge) <= max(discharge * 0.03, 2 * _u):
+            # 每‰ 單位：固定單位機型（如 M14）用 counter 單位；其餘機型改用 history 每 1% mAh ÷ 10（history 需可靠）
+            pm_unit = _u or ((hinfo["per1"] / 10.0) if (hinfo and hinfo["reliable"]) else None)
+            if pm_unit and pm_on is not None and pm_off is not None and discharge > 0:
+                pm_mah = (pm_on + pm_off + pm_doze) * pm_unit
+                if abs(pm_mah - discharge) <= max(discharge * 0.03, 2 * pm_unit):
                     discharge_measured = True
+                    src = "固定單位" if _u else "history 每 1% mAh ÷ 10"
                     print(
-                        f"※ 千分比檢查：放電 {pm_on + pm_off + pm_doze:.0f}‰ × 每‰ {_u:g} mAh = {pm_mah:.0f} mAh，與 Discharge {discharge:.0f} 一致"
+                        f"※ 千分比檢查：放電 {pm_on + pm_off + pm_doze:.0f}‰ × 每‰ {pm_unit:g} mAh（{src}）= {pm_mah:.0f} mAh，與 Discharge {discharge:.0f} 一致"
                         "（差 ≤3%）→ Discharge 由 charge counter 下降量得出（量測值），不是功耗模型。"
                     )
                 else:
                     print(f"※ 千分比檢查：{pm_mah:.0f} mAh 與 Discharge {discharge:.0f} 差 {pm_mah - discharge:+.0f} mAh（>3%），Discharge 來源無法確認。")
+
             scale_printed = False
             ref_cap = prof[0] if prof else est_cap
             if hinfo and hinfo["reliable"] and ref_cap and act_hi > 0 and abs(hinfo["cap100"] / ref_cap - 1) > 0.08:
@@ -1628,7 +1632,7 @@ def main() -> None:
             f"（佔熄屏 {fmt_pct(screen_off_uptime_hours, screen_off_hours)}；raw 以總電池時長為分母 {fmt_pct(screen_off_uptime_hours, battery_hours)}）"
         )
     if (est_cap or max_learned) and (screen_on_mah is not None or screen_off_mah is not None):
-        print("※ 註：「估計容量」每份 dump 可能不同（同機 5830／4500 都出現過），不同次 %/h 不可直接比；請看 counter 基準 %/h 或 mAh/h。")
+        print("※ 註：「估計容量」同一台機器的不同份 dump 也可能不同，不同次 %/h 不可直接比；" + ("請看 counter 基準 %/h 或 mAh/h。" if counter_cap else "請以 mAh/h 為主。"))
 
     print("\n=== 待機、Doze 與喚醒細節 ===")
     if light_doze_mah is not None:

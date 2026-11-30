@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 """
 battery_extract.py - 從 dumpsys batterystats 擷取精華並遮蔽識別資訊，方便分享給 AI 分析
-版本：v2.3.2
+版本：v2.3.3
 日期：2026-11-30
+
+v2.3.3：charge= 步進改由資料推算（M12 為 5 mAh、M14 約 4.5），不再寫死 4.5
 
 v2.3.2：第 7 節視窗標籤改為「起始級距→結束級距」（視窗依約 1% mAh 切分，不一定落在級距邊界，原標籤會出現重複 L71）
 
@@ -37,7 +39,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = "v2.3.2"
+__version__ = "v2.3.3"
 __date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -358,8 +360,14 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
                 f"  起訖：L{l0} {c0} mAh → L{l1} {c1} mAh｜下降 {dc} mAh / {dl}% / {dt:.2f} h｜平均 {dc / dt:.1f} mAh/h"
                 "（電量變化 < 5%，每 1% 與滿電容量受級距邊界影響，不換算）"
             )
+    from math import gcd as _gcd
+    _g = 0
+    for a_, b_ in zip(samples, samples[1:]):
+        if a_[1] != b_[1]:
+            _g = _gcd(_g, abs(a_[1] - b_[1]))
+    step_txt = f"本機 charge 皆為 {_g} mAh 的整數倍" if _g >= 2 else "步進因機型而異（本機未呈現固定整數倍）"
     out.append(
-        "  ※ charge= 為整數 mAh（真實步進約 4.5），單筆 Δ 有約 ±11% 量化誤差；以下已合併到約 1% 級距再算速率，"
+        f"  ※ charge= 為整數 mAh，{step_txt}；單筆 Δ 有 ±1 個步進的量化誤差；以下已合併到約 1% 級距再算速率，"
         "速率為該視窗平均值，視窗短（< 0.05 h）者仍只具量級參考。"
     )
     thr = (per1 * 0.9) if per1 else None
