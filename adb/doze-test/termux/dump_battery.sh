@@ -77,7 +77,7 @@
 
 set -u
 
-SCRIPT_VERSION="v1.9.14"
+SCRIPT_VERSION="v1.9.15"
 SCRIPT_DATE="2026-11-29"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
@@ -1070,6 +1070,15 @@ fi
     if [ -s "${PREFIX}_battery.txt" ]; then
       report_args+=(--battery-file "${PREFIX}_battery.txt")
     fi
+
+    # 【v1.9.15】自動尋找 OUT_DIR 與子目錄中同裝置的其他 *_battery.txt 作為 --charge-file（最多取最近 10 份）
+    local dev_glob="${SAFE_MODEL}_${SAFE_ID}_*_battery.txt"
+    local hist_bat
+    while IFS= read -r hist_bat; do
+      if [ -s "$hist_bat" ] && [ "$hist_bat" != "${PREFIX}_battery.txt" ]; then
+        report_args+=(--charge-file "$hist_bat")
+      fi
+    done < <(find "$OUT_DIR" -maxdepth 4 -type f -name "$dev_glob" 2>/dev/null | sort | tail -n 10)
 
     if "$PYTHON_BIN" battery.py "${report_args[@]}" > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
       CREATED_FILES+=("${PREFIX}_report.txt")
