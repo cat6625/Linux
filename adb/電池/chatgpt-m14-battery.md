@@ -1596,3 +1596,513 @@ ASOC 100、BSOH 100 與 BatteryStats 的 4500 mAh 估計值不是同一種資料
 另外，這份紀錄的 `mSavedBatteryUsage=21675` 和 `DischargeLevelData=21345` 很值得在未來版本的解析器中保留原始值，但不要自行換算成循環次數或耗電 mAh，因為目前沒有足夠資料確認其單位。
 
 
+---
+
+根據你先前提供的同一份 `SM-M146B_dev352722_20261130_220306_raw.txt`，以及 v1.3.1 報告的內容，我認為這版不需要整份推翻，但有幾個地方必須修正，尤其是耗電量的解讀、時間統計口徑，以及 JobScheduler 資料的呈現方式。
+
+我會把問題分成三類：
+
+* 必須修正：目前的文字容易讓使用者得出錯誤結論。
+
+* 建議修正：數據本身可保留，但需要補充定義或限制。
+
+* 可以保留：分析方向合理，不必為了修改而修改。
+
+### 一、必須修正的地方
+
+### 1\. `Estimated battery capacity: 4500 mAh` 不應直接當成實測容量
+
+這是最重要的一項。
+
+同一份資料中有：
+
+| 欄位                         | 數值       |
+| -------------------------- | -------- |
+| Estimated battery capacity | 4500 mAh |
+| Last learned capacity      | 6000 mAh |
+| Min learned capacity       | 6000 mAh |
+| Max learned capacity       | 6000 mAh |
+| Power profile capacity     | 6000 mAh |
+| Rated capacity             | 5830 mAh |
+| Typical capacity           | 6000 mAh |
+
+v1.3.1 應避免讓讀者以為手機已經測出電池實際容量只有4500mAh。
+
+建議修正為：
+
+* 4500mAh：目前 BatteryStats counter 所呈現的容量換算尺度。
+
+* 6000mAh：系統記錄的 learned capacity 與 power profile 數值。
+
+* 5830mAh：額定容量參考值。
+
+* 真實可用滿充容量：目前資料不足，無法確認。
+
+尤其不能直接用4500÷5830，得出電池健康度約77%。
+
+### 2\. Estimated power use 不應把各項 mAh 加總當成實際耗電
+
+原始估算資料：
+
+| 分類           | 估算耗電     |
+| ------------ | -------- |
+| Screen       | 384 mAh  |
+| CPU          | 631 mAh  |
+| Camera       | 24.6 mAh |
+| Audio        | 11.9 mAh |
+| Video        | 18.1 mAh |
+| Mobile radio | 28.3 mAh |
+| Sensors      | 31.1 mAh |
+| GNSS         | 1.21 mAh |
+| Wi-Fi        | 19.9 mAh |
+| Wakelock     | 206 mAh  |
+| Idle         | 454 mAh  |
+
+這些數字加總約1810mAh，已經超過 Discharge 的1229mAh。
+
+這不代表 BatteryStats 算錯，而是這些分類可能存在重疊，不能視為互斥的耗電項目。
+
+v1.3.1 應增加明確警告：
+
+> Estimated power use 各分類為系統功耗模型估算，分類之間可能重疊，不可直接加總，也不可將單一分類的數值視為該硬體實際獨立消耗的電量。
+
+特別是以下三項：
+
+* CPU：631mAh
+
+* Idle：454mAh
+
+* Wakelock：206mAh
+
+不能直接說 CPU 是最大耗電元凶，也不能說手機待機本身消耗454mAh，更不能說 Wakelock 實際消耗206mAh。
+
+### 3\. `Actual drain: 1620–1680 mAh` 必須補充計算基準
+
+原始資料：
+
+```text
+Computed drain: 1228
+actual drain: 1620-1680
+```
+
+這兩個數字相差約392–452mAh。
+
+但依照先前報告的推論，actual drain 可能使用6000mAh作為電量百分比換算基準，而 BatteryStats counter 則呈現約4500mAh的換算尺度。
+
+因此，兩者不是可以直接比較的同一種測量值。
+
+建議修改：
+
+不要直接稱1620–1680mAh為「實際物理耗電量」。
+
+應改成：
+
+> 依照電量百分比及6000mAh基準換算的耗電估計值。此數值與BatteryStats counter的換算尺度不同，不能直接用來判斷哪一個才是真實耗電量。
+
+而且最好在報告中標示計算公式及所使用的容量基準。
+
+### 4\. Wakelock 與 Wakeup Reason 的時間不能混為一談
+
+這部分尤其容易誤導使用者。
+
+例如：
+
+* `hip4_wake_lock_tx`：7小時35分54秒
+
+* `wlan_ma`：2小時23分44秒
+
+* `Abort: Pending Wakeup Sources: hip4_wake_lock_tx wlan_ma`：7小時22分58秒
+
+* `Abort: Pending Wakeup Sources: wlan_ma`：1小時49分31秒
+
+這些資料的意義並不相同。
+
+Kernel wakelock 是核心鎖定相關統計；Wakeup Reason 則是喚醒原因相關紀錄。
+
+不能把 Wakeup Reason 累積時間解釋為：
+
+* CPU 實際清醒時間。
+
+* Wi-Fi 硬體持續工作時間。
+
+* Wi-Fi 實際耗電時間。
+
+* 手機因為 Wi-Fi 而無法進入深度睡眠的總時間。
+
+建議 v1.3.1 將兩者分成獨立區塊，並加上上述限制。
+
+另外，`Abort: Pending Wakeup Sources` 是多個來源共同出現的紀錄，不能把同一筆時間完整分配給每個來源，再加總成各自的耗電貢獻。
+
+### 5\. `Connectivity changes: 988` 不應解釋為網路斷線988次
+
+這個數值可以保留，但需要修正文字。
+
+Connectivity changes 是連線狀態相關變化統計，不等於：
+
+* Wi-Fi 斷線988次。
+
+* Wi-Fi與行動網路切換988次。
+
+* 網路重連988次。
+
+建議報告直接標示：
+
+> 連線狀態變化計數，不能直接視為斷線或重新連線次數。
+
+### 二、JobScheduler 區塊建議修正
+
+v1.3.1 新增的 Job history 與 Quota Saved sessions 是有價值的功能，我建議保留，但需要避免過度解讀。
+
+### 6\. Job history 與 Quota Saved sessions 不應混合加總
+
+目前報告有兩種資料：
+
+Job history 篩選結果：
+
+| App / 工作                         | 執行時間           |
+| -------------------------------- | -------------- |
+| Samsung Internet Beta SCloudSync | 60.1秒          |
+| Gmail legacy IMAP                | 11.7秒          |
+| Gmail legacy IMAP                | 仍在執行或尚未看到 STOP |
+
+Quota Saved sessions：
+
+| App               | 累計時間  | Sessions |
+| ----------------- | ----- | -------- |
+| Gmail             | 7.6分鐘 | 63       |
+| Samsung Apps      | 4.4分鐘 | 7        |
+| Samsung Cloud     | 78.9秒 | 13       |
+| Google Play Store | 78.7秒 | 25       |
+| Google Search     | 40.8秒 | 62       |
+| Google Messages   | 39.5秒 | 105      |
+| LINE              | 32.1秒 | 13       |
+
+這兩種資料的統計來源、篩選條件及時間窗口可能不同。
+
+不能把 Job history 的60.1秒再加到 Samsung Cloud 的78.9秒上。
+
+建議增加：
+
+> Job history 與 Quota Saved sessions 為不同統計視角，可能包含相同工作事件，不可直接加總。
+
+### 7\. Gmail 7.6分鐘不能直接判定為耗電元凶
+
+Gmail：
+
+* 累計7.6分鐘。
+
+* 63個 sessions。
+
+* 105個背景工作。
+
+* 最長單次15.4秒。
+
+這代表 Gmail 有背景工作活動，但不代表它持續佔用 CPU 7.6分鐘，也不代表它持續持有 Partial Wakelock 7.6分鐘。
+
+同樣地：
+
+Samsung Cloud 有單次60.1秒工作，也只能說值得留意，不能直接判斷它造成明顯電池消耗。
+
+建議將原本的「耗電嫌疑」改成「背景工作活動觀察」。
+
+可以依據以下條件才提高懷疑程度：
+
+* 單次執行時間很長。
+
+* 長時間反覆執行。
+
+* 同時有 Partial Wakelock 證據。
+
+* 與異常耗電的時間窗口吻合。
+
+* 能進一步確認 UID 或 Process。
+
+### 8\. 尚未看到 STOP 的 Job 不應直接當成異常
+
+Gmail legacy IMAP 有一筆8.8秒前開始，尚未看到 STOP。
+
+這只能表示擷取資料時沒有看到相應的結束紀錄。
+
+不能直接推論：
+
+* 工作卡死。
+
+* Gmail 持續執行。
+
+* Gmail 無法釋放資源。
+
+* Gmail 造成持續耗電。
+
+建議加上「資料截取時尚未觀察到結束事件」的標示。
+
+### 三、建議改善的報告內容
+
+### 9\. UID 耗電排行必須避免猜測 App 身分
+
+如果報告列出 UID u0a221、u0a203 等資料，應優先顯示：
+
+* UID。
+
+* 對應 package name（若有可靠對照）。
+
+* Process name（若有可靠資料）。
+
+* 耗電估算值。
+
+* 資料來源。
+
+不能只看 UID 數字就猜是哪個 App。
+
+另外，Android 不同使用者或工作設定檔可能存在不同 UID，例如 u0a 與 u10a。若要合併，必須先確認是不是同一個應用程式。
+
+### 10\. Partial Wakelock 與 Kernel Wakelock 應分開評估
+
+本次資料：
+
+* Partial Wakelock：18分39秒。
+
+* Kernel Wakelock：有多個小時級別的累積紀錄。
+
+兩者不應混成一個總 Wakelock 時間。
+
+建議報告分為：
+
+* Android Partial Wakelock。
+
+* Kernel Wakelock。
+
+* Wakeup Reason。
+
+* JobScheduler 背景工作。
+
+並在每一區塊標明各自的統計意義。
+
+### 11\. 耗電率應明確標示計算基準
+
+本次統計：
+
+| 項目                   | 數值       |
+| -------------------- | -------- |
+| 總時間                  | 約28.46小時 |
+| Screen on            | 約3.78小時  |
+| Screen off           | 約24.71小時 |
+| 總 Discharge          | 1229mAh  |
+| Screen on Discharge  | 657mAh   |
+| Screen off Discharge | 572mAh   |
+
+以 BatteryStats 的分攤數值計算：
+
+* 亮屏：約173.7mAh/h。
+
+* 息屏：約23.2mAh/h。
+
+* 全程平均：約43.2mAh/h。
+
+但報告必須註明：
+
+> 以上為 BatteryStats 分攤估算，不是電流計實測結果。不同統計基準不能直接混用。
+
+另外，建議同時提供百分比每小時的換算值，但必須清楚說明採用4500mAh或6000mAh基準，避免讓讀者把兩種結果混在一起。
+
+### 四、我認為 v1.3.1 最值得優先修改的項目
+
+修正優先順序
+
+建議先處理
+
+P0
+
+耗電分類不可直接加總
+
+CPU、Idle、Wakelock 等估算可能重疊
+
+P0
+
+4500 / 6000mAh 的定義
+
+不能將估算容量當作實測健康容量
+
+P0
+
+Actual drain 的計算基準
+
+不能直接稱為實際物理耗電
+
+P1
+
+Kernel Wakelock / Wakeup Reason
+
+不能把累積時間當作實際清醒或耗電時間
+
+P1
+
+Job history / Quota
+
+不同統計來源不能加總
+
+P1
+
+Connectivity changes
+
+不能當成斷線次數
+
+P2
+
+UID 身分對照
+
+避免猜測 App 或錯誤合併
+
+P2
+
+未結束的 Job
+
+不能直接判定工作卡死
+
+### 五、我對 v1.3.1 的整體評價
+
+我認為 v1.3.1 的方向是正確的，尤其新增 JobScheduler、Quota Saved sessions、UID 耗電排行，讓報告比單純的 BatteryStats 摘要更有分析價值。
+
+但目前最大的風險是：報告列出了很多看起來很精確的數字，卻沒有充分區分「系統統計值」、「模型估算值」與「實際測量值」。
+
+這會讓一般使用者誤以為：
+
+* CPU 真的消耗631mAh。
+
+* Idle 真的消耗454mAh。
+
+* Wakelock 真的消耗206mAh。
+
+* Gmail 背景工作7.6分鐘就是耗電7.6分鐘。
+
+* Kernel Wakelock 7小時就代表手機7小時沒有睡著。
+
+這些結論都不成立。
+
+我的建議是：保留 v1.3.1 的資料擷取功能，優先修改報告的解讀層，而不是刪除那些資料。
+
+下一步最有價值的是把這些修正整理成一份 v1.3.2 的程式修改規格，讓報告自動標示「直接統計、模型估算、推論、無法判定」，減少 Gemini 或其他 AI 後續誤讀的機會。
+
+
+---
+
+
+下一步建議直接制定 v1.3.2 修正規格，先不改動原始資料擷取邏輯，集中修正報告的計算、標示與解讀，避免新版反而遺失 v1.3.1 已經取得的資訊。
+
+### v1.3.2 修改規格
+
+### 1\. 新增資料可信度標籤
+
+所有分析項目統一使用以下分類：
+
+| 標籤   | 意義                       |
+| ---- | ------------------------ |
+| 直接統計 | BatteryStats 或系統原始欄位直接提供 |
+| 模型估算 | 系統根據功耗模型計算               |
+| 合理推論 | 多個欄位相互支持，但不是直接證明         |
+| 無法判定 | 現有資料不足以得出結論              |
+
+### 2\. 修正電池容量區塊
+
+必須分開顯示：
+
+* Counter 換算尺度：約4500mAh。
+
+* Learned capacity：6000mAh。
+
+* Power profile：6000mAh。
+
+* Rated capacity：5830mAh。
+
+* 實際滿充容量：無法判定。
+
+禁止自動計算並宣稱電池健康度為77%。
+
+### 3\. 修正耗電分類
+
+* 不得將 Screen、CPU、Idle、Wakelock 等估算值直接加總。
+
+* 不得將 Idle 解讀為待機漏電。
+
+* 不得將 Wakelock 估算值解讀為實際耗電。
+
+* 顯示模型估算時，必須註明分類可能重疊。
+
+### 4\. 修正 Wakelock 區塊
+
+分成四個獨立區域：
+
+* Partial Wakelock
+
+* Kernel Wakelock
+
+* Wakeup Reason
+
+* JobScheduler
+
+不得將四種時間加總，也不得直接用時間判斷耗電量。
+
+### 5\. 修正 JobScheduler 區塊
+
+* Job history 與 Quota Saved sessions 分開呈現。
+
+* 不得將兩者時間加總。
+
+* 未看到 STOP 的工作標示為「擷取時尚未觀察到結束事件」。
+
+* Session 次數多不等於耗電高。
+
+* 單次執行時間長也不直接等於異常。
+
+### 6\. 修正耗電率
+
+每個耗電率都要顯示：
+
+* 計算時間窗口。
+
+* 使用的 mAh 數值來源。
+
+* 換算容量基準。
+
+* 是否為模型估算。
+
+* 是否為實測。
+
+尤其不能把短時間單次1%電量變化換算成長期耗電率。
+
+### 六、建議新增自動檢查
+
+這些檢查可以在報告產生時自動執行：
+
+| 檢查項目                                      | 預期處理           |
+| ----------------------------------------- | -------------- |
+| Computed drain 與 Discharge 差異             | 顯示差異，不自行判定哪個正確 |
+| Estimated power use 分類總和超過 Discharge      | 警告分類可能重疊       |
+| Learned capacity 與 Estimated capacity 不一致 | 顯示容量口徑差異       |
+| Job history 與 Quota 同時存在                  | 禁止合併加總         |
+| UID 缺少 package 對照                         | 不猜測 App 名稱     |
+| Wakeup Reason 時間很長                        | 不直接判定手機未進入深度睡眠 |
+| Connectivity changes 數值很高                 | 不解讀為斷線次數       |
+
+### 七、接下來需要你提供的資料
+
+要真正修改程式，而不只是寫規格，我需要看到 v1.3.1 的原始程式碼。
+
+請上傳：
+
+* v1.3.1 的 Python 腳本（如果有多個檔案，請一起提供）。
+
+* 如果是單一 `.py` 檔，直接上傳即可。
+
+我會以 v1.3.1 為基礎製作 v1.3.2，保留原本功能，逐項修正上述問題，並檢查：
+
+* 是否改變原始資料解析結果。
+
+* 是否有統計時間窗口錯誤。
+
+* 是否有重複計算。
+
+* 是否有把估算值誤標成實測值。
+
+* 新舊版本對同一份 raw 的輸出差異。
+
+目標是讓 v1.3.2 不只提供數字，也能防止後續 AI 將數字解讀錯誤。
