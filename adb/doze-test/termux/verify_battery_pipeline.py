@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import os
 import re
 import shutil
 import subprocess
@@ -30,6 +29,9 @@ EXPECTED_METRICS = [
     r"估計電池容量：\d+\s*mAh",
     r"熄屏（Screen off）：",
 ]
+
+# 相容 status: 2 與 status:2，並排除 status: 20 等多位数狀態
+CHARGE_STATUS_RE = re.compile(r"status:\s*2(?!\d)")
 
 
 def find_project_root(explicit_root: str | None) -> Path:
@@ -97,6 +99,37 @@ def check_syntax_and_versions(root: Path) -> bool:
     return ok
 
 
+def check_directory_boundaries(root: Path) -> bool:
+    """檢查 batch-battery.sh 與 dump_battery.sh 輸出目錄邊界。"""
+    print("\n=== 1.5 目錄邊界檢查 ===")
+    ok = True
+    reports_dir = root / "reports"
+    batch_out_dir = root / "reports" / "reports"
+
+    if batch_out_dir.is_dir():
+        non_reports = [
+            p.name for p in sorted(batch_out_dir.iterdir())
+            if p.is_file() and not p.name.endswith("_report.txt")
+        ]
+        if non_reports:
+            ok = False
+            print(f"  ❌ reports/reports 內含非報告檔案：{', '.join(non_reports[:5])}")
+        else:
+            count = len(list(batch_out_dir.glob("*_report.txt")))
+            print(f"  ✅ 批次輸出目錄正常：reports/reports（共 {count} 份報告）")
+    else:
+        print("  ℹ️  尚未建立 reports/reports（若尚未執行 batch-battery.sh 屬正常）")
+
+    if reports_dir.is_dir():
+        stray_reports = [p.name for p in sorted(reports_dir.glob("*_report.txt"))]
+        if stray_reports:
+            print(f"  ⚠️  reports/ 根目錄發現 *_report.txt：{', '.join(stray_reports[:5])}（請確認是否為預期存放位置）")
+        else:
+            print("  ✅ reports/ 根目錄無誤放的 *_report.txt")
+
+    return ok
+
+
 def discover_samples(root: Path, max_samples: int) -> list[dict]:
     """
     優先從 reports/處理/keep 搜尋 *_raw.txt（支援多層子目錄），
@@ -126,14 +159,13 @@ def discover_samples(root: Path, max_samples: int) -> list[dict]:
         bat = parent / f"{prefix}_battery.txt"
         props = parent / f"{prefix}_props.txt"
 
-        # 尋找同機型/同裝置代號的其他 battery.txt 作為候選 charge-file
         dev_prefix = "_".join(prefix.split("_")[:2]) if "_" in prefix else prefix
         charge_candidates: list[Path] = []
         if dev_prefix:
             for search_r in search_roots:
                 for cand in sorted(search_r.rglob(f"{dev_prefix}_*_battery.txt")):
                     if cand.resolve() != bat.resolve() and cand.is_file() and cand.stat().st_size > 0:
-                        if "status:2" in cand.read_text(encoding="utf-8", errors="replace"):
+                        if CHARGE_STATUS_RE.search(cand.read_text(encoding="utf-8", errors="replace")):
                             charge_candidates.append(cand)
 
         samples.append({
@@ -147,7 +179,7 @@ def discover_samples(root: Path, max_samples: int) -> list[dict]:
     return samples
 
 
-def check_report_content(report_text: str, sample_name: str) -> list[str]:
+def check_report_content(report_text: str) -> list[str]:
     issues: list[str] = []
     if not report_text.strip():
         return ["輸出報告完全空白"]
@@ -160,7 +192,6 @@ def check_report_content(report_text: str, sample_name: str) -> list[str]:
         if not re.search(pat, report_text):
             issues.append(f"缺少預期欄位格式：/{pat}/")
 
-    # 檢查充電比值是否出現異常跳動（若報告中有印出比值）
     for m in re.finditer(r"counter Δ\s*[\d.]+\s*mAh\s*÷\s*電流積分\s*[\d.]+\s*mAh\s*=\s*([\d.]+)", report_text):
         ratio = float(m.group(1))
         if not (0.50 <= ratio <= 1.20):
@@ -177,6 +208,18 @@ def normalize_for_diff(text: str) -> list[str]:
         line = re.sub(r"資料來源：.*", "資料來源：[NORMALIZED]", line)
         cleaned.append(line)
     return cleaned
+
+
+def compare_two_reports(label_a: str, path_a: Path, label_b: str, path_b: Path, name: str) -> None:
+    a_lines = normalize_for_diff(path_a.read_text(encoding="utf-8", errors="replace"))
+    b_lines = normalize_for_diff(path_b.read_text(encoding="utf-8", errors="replace"))
+    diff = list(difflib.unified_diff(a_lines, b_lines, fromfile=label_a, tofile=label_b, lineterm=""))
+    if not diff:
+        print(f"  ✅ 與 {label_a} 一致（已排除版本與路徑）：{name}")
+    else:
+        print(f"  ⚠️  與 {label_a} 有差異：{name}（共 {len(diff)} 行 diff）")
+        for dl in diff[:20]:
+            print(f"      {dl}")
 
 
 def main() -> int:
@@ -197,6 +240,8 @@ def main() -> int:
     print(f"測試輸出目錄：{out_dir}")
 
     all_ok = check_syntax_and_versions(root)
+    boundary_ok = check_directory_boundaries(root)
+    all_ok = all_ok and boundary_ok
 
     print("\n=== 2. 固定樣本執行與欄位檢查 ===")
     samples = discover_samples(root, args.max_samples)
@@ -235,7 +280,7 @@ def main() -> int:
             print(f"  ❌ 執行失敗：{s['name']}（exit={res.returncode}）-> {err}")
             continue
 
-        issues = check_report_content(res.stdout or "", s["name"])
+        issues = check_report_content(res.stdout or "")
         if issues:
             all_ok = False
             print(f"  ❌ 欄位檢查未通過：{s['name']}")
@@ -246,6 +291,18 @@ def main() -> int:
             cf_note = f"（含 {len(s['charge_files'])} 份 charge-file）" if (not args.no_charge_file and s["charge_files"]) else ""
             print(f"  ✅ 通過：{s['name']}{cf_note}")
 
+    batch_dir = root / "reports" / "reports"
+    if batch_dir.is_dir() and passed_reports:
+        matched_batch = [
+            (name, cur_path, batch_dir / f"{name}_report.txt")
+            for name, cur_path in passed_reports.items()
+            if (batch_dir / f"{name}_report.txt").is_file()
+        ]
+        if matched_batch:
+            print("\n=== 2.5 批次報告交叉比對（reports/reports）===")
+            for name, cur_path, b_path in matched_batch:
+                compare_two_reports("batch-report", b_path, "current", cur_path, name)
+
     if args.baseline_dir:
         base_dir = Path(args.baseline_dir).expanduser().resolve()
         print(f"\n=== 3. 基準差異比對（對照：{base_dir}）===")
@@ -254,15 +311,7 @@ def main() -> int:
             if not base_path.is_file():
                 print(f"  ℹ️  無對應基準檔，略過比對：{name}")
                 continue
-            a_lines = normalize_for_diff(base_path.read_text(encoding="utf-8", errors="replace"))
-            b_lines = normalize_for_diff(cur_path.read_text(encoding="utf-8", errors="replace"))
-            diff = list(difflib.unified_diff(a_lines, b_lines, fromfile="baseline", tofile="current", lineterm=""))
-            if not diff:
-                print(f"  ✅ 內容完全一致（已排除版本與路徑）：{name}")
-            else:
-                print(f"  ⚠️  發現差異：{name}（共 {len(diff)} 行 diff）")
-                for dl in diff[:30]:
-                    print(f"      {dl}")
+            compare_two_reports("baseline", base_path, "current", cur_path, name)
 
     if args.save_baseline and passed_reports:
         save_dir = Path(args.save_baseline).expanduser().resolve()

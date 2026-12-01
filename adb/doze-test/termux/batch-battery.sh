@@ -28,7 +28,7 @@
 set -u
 
 SCRIPT_PATH="${SCRIPT_PATH:-./battery.py}"
-BASE_DIR="${BASE_DIR:-reports/處理/keep}"
+BASE_DIR="${BASE_DIR:-reports}"
 BASE_DIR="${BASE_DIR%/}"
 OUT_DIR="${BASE_DIR}/reports"
 SEARCH_DEPTH="${SEARCH_DEPTH:-6}"
