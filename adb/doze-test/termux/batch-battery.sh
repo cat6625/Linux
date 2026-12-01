@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：batch-battery.sh（離線批次重跑 battery.py）
-# 版本資訊：v1.1.0
+# 版本資訊：v1.1.1
 # 更新日期：2026-12-01
 #
-# v1.1.0：
+# 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
+#   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
+#
+# v1.1.1（2026-12-01，檢查 v1.1.0 後修正）：
+#   - 結束代碼修正：原本「環境錯誤 = 2」「找不到 raw = 1」會和「失敗 2 場／1 場」撞號。
+#     現在 0 = 全部成功；1~125 = 失敗場數；250 = 環境錯誤；251 = 找不到任何 *_raw.txt
+#   - 同名檔案去重：reports/ 與 reports/處理/keep/ 若有同一場的副本，只處理排序最前的一份並提示，
+#     不再重複分析、互相覆蓋報告；charge-file 索引同樣去重，避免副本占用 CHARGE_FILE_MAX 名額
+#   - battery.py 失敗時顯示 stderr 最後 3 行（原本 2>/dev/null 看不到原因）
+#   - 檔頭「環境變數」說明的 BASE_DIR 預設值改為 reports（v1.1.0 程式已改，註解未同步）
+#   - 新增 bash 4+ 檢查（mapfile 需要）；移除未使用的 raw_dir；啟動時印出腳本版本
+# v1.1.0（2026-12-01）：
 #   - 遞迴搜尋 BASE_DIR（-maxdepth 6，支援 M14 的日期子資料夾），並排除 BASE_DIR/reports 輸出資料夾
 #   - 依 ${SAFE_MODEL}_${SAFE_ID} 配對同裝置：本場 _battery.txt／_props.txt（同時間戳）
 #     + 其他場次內容含 status: 2（充電紀錄；相容 status:2）的 _battery.txt 作為 --charge-file
@@ -12,20 +23,30 @@
 #   - 加入 battery.py --help 版本防呆（不支援 --charge-file 時略過掛載並提示）
 #   - 修正 pipe 進 while 造成計數在子 shell 遺失；依失敗數回傳結束代碼（上限 125）
 #   - 報告先寫暫存檔，成功且非空才改名，失敗不留殘檔
+#   - 預設 BASE_DIR 改為 reports（含 reports/處理/keep 等子目錄），輸出到 reports/reports
 #
 # 用法（請在最外層專案目錄執行）：
 #   ./batch-battery.sh
+#   BASE_DIR="reports/處理/keep" ./batch-battery.sh     # 只重跑歷史保留區（輸出在 reports/處理/keep/reports）
 #
 # 環境變數（可選）：
-#   BASE_DIR="reports/處理/keep"   # 搜尋根目錄
+#   BASE_DIR="reports"             # 搜尋根目錄（預設 reports）
 #   SCRIPT_PATH="./battery.py"
 #   SEARCH_DEPTH=6                 # find -maxdepth
 #   CHARGE_FILE_MAX=10             # 每場最多掛載幾份 --charge-file（取時間最新者；0 = 不限）
 #
-# 結束代碼：0 = 全部成功；1~125 = 失敗場數；1 也代表找不到任何 *_raw.txt；2 = 環境錯誤
+# 結束代碼：0 = 全部成功；1~125 = 失敗場數；250 = 環境錯誤；251 = 找不到任何 *_raw.txt
 # ==============================================================================
 
 set -u
+
+SCRIPT_VERSION="v1.1.1"
+SCRIPT_DATE="2026-12-01"
+
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  echo "❌ 需要 bash 4 以上（mapfile）；目前 ${BASH_VERSION:-未知}。"
+  exit 250
+fi
 
 SCRIPT_PATH="${SCRIPT_PATH:-./battery.py}"
 BASE_DIR="${BASE_DIR:-reports}"
@@ -42,19 +63,20 @@ elif command -v python >/dev/null 2>&1; then
   PYTHON_BIN="python"
 else
   echo "❌ 錯誤：找不到 python3 或 python。"
-  exit 2
+  exit 250
 fi
 
 # 1. 環境檢查
 if [ ! -f "$SCRIPT_PATH" ]; then
   echo "❌ 錯誤：找不到 $SCRIPT_PATH，請確認目前位於最外層專案目錄。"
-  exit 2
+  exit 250
 fi
 if [ ! -d "$BASE_DIR" ]; then
   echo "❌ 錯誤：找不到資料夾 $BASE_DIR。"
-  exit 2
+  exit 250
 fi
-mkdir -p "$OUT_DIR" || { echo "❌ 無法建立輸出資料夾：$OUT_DIR"; exit 2; }
+echo "batch-battery.sh ${SCRIPT_VERSION}（${SCRIPT_DATE}）｜BASE_DIR=${BASE_DIR}"
+mkdir -p "$OUT_DIR" || { echo "❌ 無法建立輸出資料夾：$OUT_DIR"; exit 250; }
 
 # battery.py 版本防呆：--help 沒有 --charge-file 就不掛載
 CHARGE_SUPPORTED=0
@@ -79,9 +101,13 @@ find_sorted() {
 # 2. 預先建立「含充電紀錄」的 battery 檔索引（key 與路徑平行陣列），避免每場重複掃描
 CB_KEYS=()
 CB_PATHS=()
+CB_SEEN=$'\n'
 while IFS= read -r f; do
   [ -n "$f" ] && [ -s "$f" ] || continue
   b="${f##*/}"
+  # 同名副本（例如 reports/ 與 reports/處理/keep/ 各有一份）只收第一份
+  case "$CB_SEEN" in *$'\n'"$b"$'\n'*) continue ;; esac
+  CB_SEEN+="$b"$'\n'
   b="${b%_battery.txt}"
   [[ "$b" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
   has_charge_records "$f" || continue
@@ -93,15 +119,24 @@ done < <(find_sorted "*_battery.txt")
 mapfile -t RAW_FILES < <(find_sorted "*_raw.txt")
 if [ ${#RAW_FILES[@]} -eq 0 ]; then
   echo "⚠️ 在 $BASE_DIR（-maxdepth $SEARCH_DEPTH，已排除 $OUT_DIR）找不到任何 *_raw.txt。"
-  exit 1
+  exit 251
 fi
 
 ok=0
 fail=0
+total=0
+RAW_SEEN=$'\n'
 for raw in "${RAW_FILES[@]}"; do
   prefix="${raw%_raw.txt}"
   base="${prefix##*/}"
-  raw_dir="${raw%/*}"
+  case "$RAW_SEEN" in
+    *$'\n'"$base"$'\n'*)
+      echo "⏭ 略過同名副本：$raw"
+      continue
+      ;;
+  esac
+  RAW_SEEN+="$base"$'\n'
+  total=$((total + 1))
 
   # key = ${SAFE_MODEL}_${SAFE_ID}；檔名不符命名規則時只用本場檔案，不跨場配對
   key=""
@@ -145,21 +180,25 @@ for raw in "${RAW_FILES[@]}"; do
 
   report="${OUT_DIR}/${base}_report.txt"
   tmp_report="${report}.tmp"
+  tmp_err="${report}.err"
   echo "▶ 分析：$base（battery:$([ -n "$own_bat" ] && [ -s "$own_bat" ] && echo 有 || echo 無)｜props:$([ -n "$own_props" ] && [ -s "$own_props" ] && echo 有 || echo 無)｜charge-file:${charge_n}）"
 
-  if "$PYTHON_BIN" "$SCRIPT_PATH" "${args[@]}" > "$tmp_report" 2>/dev/null && [ -s "$tmp_report" ]; then
+  if "$PYTHON_BIN" "$SCRIPT_PATH" "${args[@]}" > "$tmp_report" 2> "$tmp_err" && [ -s "$tmp_report" ]; then
     mv -f "$tmp_report" "$report"
+    rm -f "$tmp_err"
     echo "  ✅ 完成 -> $report"
     ok=$((ok + 1))
   else
     rm -f "$tmp_report"
     echo "  ❌ 失敗 -> $base（battery.py 執行錯誤或輸出為空）"
+    [ -s "$tmp_err" ] && tail -n 3 "$tmp_err" | sed 's/^/     /'
+    rm -f "$tmp_err"
     fail=$((fail + 1))
   fi
 done
 
 echo "=========================================="
-echo "批次分析結束：成功 ${ok}、失敗 ${fail}（共 ${#RAW_FILES[@]} 場）｜報告資料夾：${OUT_DIR}"
+echo "批次分析結束：成功 ${ok}、失敗 ${fail}（共 ${total} 場，掃到 ${#RAW_FILES[@]} 個 raw）｜報告資料夾：${OUT_DIR}"
 
 # 結束代碼 = 失敗場數（上限 125，避免 exit code 溢位或落入 126+ 的保留區）
 if [ "$fail" -gt 125 ]; then

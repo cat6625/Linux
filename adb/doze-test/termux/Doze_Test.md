@@ -1,5 +1,27 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
+**手冊版本：v1.1.1｜更新日期：2026-12-02**
+
+### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
+
+| 檔案 | 版本 |
+| --- | --- |
+| `battery.py` | v1.3.4 |
+| `dump_battery.sh` | v1.9.16 |
+| `batch-battery.sh` | v1.1.1 |
+| `verify_battery_pipeline.py` | v1.1.0 |
+
+### 改版檢查表（修正指南）
+
+每次改腳本，請同步改四處：**① 檔頭「版本／日期」② 檔頭變更紀錄最上面一筆 ③ 程式內版本常數（`__version__`／`SCRIPT_VERSION`）④ 本表**。
+改完執行 `python3 verify_battery_pipeline.py`，第 0 項會檢查 ①②③ 是否一致；本表不一致只會警告。
+
+### 手冊修訂紀錄
+
+* **v1.1.1（2026-12-02）**：「拔電後統計重置」改依 AOSP 規則重寫（見第六節）；`battery.py` 更新至 v1.3.4。
+* **v1.1.0（2026-12-01）**：新增版本對照表與改版檢查表；`batch-battery.sh` 結束代碼改為 `250`／`251`（原 `2`／`1` 與失敗場數撞號）；`verify_battery_pipeline.py` 新增版號一致性檢查與 `--charge-max`、`--fail-on-diff`、`-V`；`battery.py` 更新至 v1.3.3；新增「拔電後統計重置」與「停充事件」說明。
+* v1.0.0：初版。
+
 本手冊整理 `~/Downloads/doze-test/test` 目錄下核心腳本的目的、目錄分工、常用指令與測試驗證流程，方便日常操作與後續回歸比對。
 
 ---
@@ -9,9 +31,9 @@
 | 路徑 / 檔案 | 角色與用途 | 備註 |
 | --- | --- | --- |
 | `dump_battery.sh` | 連線 ADB 裝置、擷取 `batterystats` / `battery` / `props` / `jobhist`，並產出精華檔與分析報告 | 預設輸出至 `reports/`，不分機型集中存放（`v1.9.16`） |
-| `batch-battery.sh` | 離線批次重跑 `battery.py`（使用既有歷史原始檔） | 預設掃描 `reports`（含子目錄），輸出至 `reports/reports/`，避免覆蓋舊報告（`v1.1.0`） |
+| `batch-battery.sh` | 離線批次重跑 `battery.py`（使用既有歷史原始檔） | 預設掃描 `reports`（含子目錄），輸出至 `reports/reports/`，避免覆蓋舊報告（`v1.1.1`） |
 | `verify_battery_pipeline.py` | 自動化語法檢查、樣本執行、欄位合理性檢查、批次報告交叉比對與基準快照比對 | 支援 `--save-baseline` 與 `--baseline-dir` 做回歸比對 |
-| `battery.py` | 電池與待機耗電分析核心腳本 | 目前版本為 `v1.3.2` |
+| `battery.py` | 電池與待機耗電分析核心腳本 | 目前版本為 `v1.3.4` |
 | `battery_extract.py` | 擷取 `*_raw.txt` 精華檔（`*_extract.txt`） | 由 `dump_battery.sh` 自動呼叫 |
 | `jobhist.py` | 分析 `dumpsys jobscheduler` 長任務與逾時紀錄 | 支援管線輸入（`-`）與 `--min`、`--top` 參數 |
 | `device_notes.txt` | 裝置測試情境設定檔（選填） | 格式為 `機型或IP|說明`，會自動寫入 `*_props.txt` 並印在報告標頭 |
@@ -75,11 +97,11 @@ bash dump_battery.sh --help
 
 ---
 
-## 三、 `batch-battery.sh`（v1.1.0）：離線批次重跑報告
+## 三、 `batch-battery.sh`（v1.1.1）：離線批次重跑報告
 
 ### 腳本目的
 
-使用既有歷史原始檔（不需重新連線手機抓新資料），以新版 `battery.py` 批次重新產生分析報告並集中輸出到 `reports/reports/`，避免覆蓋舊報告。固定帶入 `-n 20 -m --merge-wl --strict-mask`，並自動配對同裝置的 `_battery.txt`、`_props.txt` 與含充電紀錄（`status: 2` / `status:2`）的其他 `_battery.txt`。
+使用既有歷史原始檔（不需重新連線手機抓新資料），以新版 `battery.py` 批次重新產生分析報告並集中輸出到 `reports/reports/`，避免覆蓋舊報告。固定帶入 `-n 20 -m --merge-wl --strict-mask`，並自動配對同裝置的 `_battery.txt`、`_props.txt` 與含充電紀錄（`status: 2` / `status:2`）的其他 `_battery.txt`。同名副本（例如 `reports/` 與 `reports/處理/keep/` 各有一份）只處理排序最前的一份。
 
 ### 常用指令
 
@@ -100,21 +122,25 @@ SCRIPT_PATH="./battery.py" ./batch-battery.sh
 ### 結束代碼說明
 
 * `0`：全部場次成功
-* `1`：找不到任何 `*_raw.txt`，或有 1 場失敗
-* `2`：環境錯誤（找不到 `battery.py`、`BASE_DIR` 或無法建立輸出目錄）
-* `2 ~ 125`：失敗場數（上限 `125`）
+* `1 ~ 125`：失敗場數（上限 `125`）
+* `250`：環境錯誤（找不到 `battery.py`、`BASE_DIR`、python，或 bash 低於 4，或無法建立輸出目錄）
+* `251`：找不到任何 `*_raw.txt`
+
+> v1.1.0 以前環境錯誤為 `2`、找不到 raw 為 `1`，與「失敗 2 場／1 場」撞號，v1.1.1 起已分開。
 
 ---
 
-## 四、 `verify_battery_pipeline.py`：自動化檢測與基準比對
+## 四、 `verify_battery_pipeline.py`（v1.1.0）：自動化檢測與基準比對
 
 ### 腳本目的
 
-在每次修改 `battery.py`、`dump_battery.sh` 或 `batch-battery.sh` 後，自動完成五項檢查：
+在每次修改 `battery.py`、`dump_battery.sh` 或 `batch-battery.sh` 後，自動完成六項檢查：
+
+0. **版號一致性檢查**：每支 `*.py`／`*.sh` 的檔頭版本、日期、變更紀錄第一筆必須等於程式內 `__version__`／`SCRIPT_VERSION`；並比對本手冊的版本對照表（只警告）。
 
 1. **語法與版本檢查**：檢查 `*.py`（`py_compile`）、`*.sh`（`bash -n`）與 `battery.py -V`。
 2. **目錄邊界檢查**：檢查 `reports/reports/` 輸出內容（不可含非報告檔）與 `reports/` 根目錄是否有誤放的 `*_report.txt`。
-3. **固定樣本執行與欄位檢查**：優先從 `reports/處理/keep`（無則回退 `reports/`）搜尋樣本執行 `battery.py`，並檢查必要段落、核心欄位格式與充電比值合理區間（`0.50~1.20`）。
+3. **固定樣本執行與欄位檢查**：優先從 `reports/處理/keep`（無則回退 `reports/`）搜尋樣本執行 `battery.py`，並檢查必要段落、核心欄位格式、充電比值合理區間（`0.50~1.20`），以及報告標頭版本是否等於 `battery.py -V`。
 4. **批次報告交叉比對**：將測試產出與 `reports/reports/` 既有批次報告做正規化比對。
 5. **基準快照比對（Baseline Diff）**：與 `.verify_baseline` 對照，抓出非預期的內容變動。
 
@@ -132,6 +158,15 @@ python3 verify_battery_pipeline.py --baseline-dir .verify_baseline
 
 # 4. 調整測試樣本數、輸出目錄，或不自動掛載 --charge-file
 python3 verify_battery_pipeline.py --max-samples 8 --out-dir /tmp/battery_verify_out --no-charge-file
+
+# 5. 每場最多帶入幾份 --charge-file（預設 10，與 batch-battery.sh 相同；0 = 不限）
+python3 verify_battery_pipeline.py --charge-max 10
+
+# 6. 批次／基準比對只要有差異就視為失敗（預設只警告）
+python3 verify_battery_pipeline.py --baseline-dir .verify_baseline --fail-on-diff
+
+# 7. 查看版本
+python3 verify_battery_pipeline.py -V
 ```
 
 ---
@@ -150,8 +185,18 @@ python3 verify_battery_pipeline.py --max-samples 8 --out-dir /tmp/battery_verify
 ## 六、 數據採集與歸檔最佳實務
 
 1. **充電基準檔（`*_battery.txt`）的採集與留存**
-   * **抓取時機**：針對 `Charge counter` 有縮放比例的機型（如 Samsung SM-M146B 的 0.70–0.76 縮放），需在**充電進行中（建議電量 20% → 70% 穩定快充區間）且尚未拔掉充電線前**執行 `dump_battery.sh` 抓取。一旦拔線，`status` 會立刻轉為 `3`（放電），便無法作為充電積分依據。
+   * **抓取時機**：針對 `Charge counter` 有縮放比例的機型（如 Samsung SM-M146B 實測 counter ÷ 電流積分 0.70–0.74，隨電量區段略有變動，不是固定常數），需在**充電進行中（建議電量 20% → 70% 穩定快充區間）且尚未拔掉充電線前**執行 `dump_battery.sh` 抓取。一旦拔線，`status` 會立刻轉為 `3`（放電），便無法作為充電積分依據。
    * **檔名規範**：`dump_battery.sh` 與 `batch-battery.sh` 會透過正規表達式 `^(.+)_[0-9]{8}_[0-9]{6}$` 比對同裝置檔案。將有效充電檔移入 `reports/處理/keep/<機型>/` 時，**請保持原始 `機型_dev代號_YYYYMMDD_HHMMSS_battery.txt` 命名格式**（勿在中間或尾端隨意插入額外文字），腳本即可自動識別並掛載。
+   * **完整度**：`battery.py` v1.3.3 起會把本場與 `--charge-file` 合併、取**最長的連續充電段**（取樣間隔須 ≤ 10 分鐘），並列出各段比值。環形緩衝約涵蓋 30 分鐘，充電時請**每 20 分鐘內抓一次**，否則中間會斷段（M14 實測 17:41→17:56 有 14.5 分鐘缺口）。
+   * **停充事件**：充電到保護上限（Samsung 80%）時，`BATTERY_CHANGED` 會出現 `status 2→4`（`NOT_CHARGING`，仍插著充電器）、電流掉到約 0；`protection` 欄位停充時仍為 `0`，**不能用它判斷保護是否作動**，報告改用「停充事件」判斷。
+   * **拔電後統計何時重置（AOSP `BatteryStatsImpl`，拔電時檢查；OEM 可用 config 關閉）**：
+     ① 先前 `status=FULL`，或拔電 `level ≥ 90`；② 插電時 `level < 20` **且**拔電 `level ≥ 80`；③ 高放電累計 `≥ 200%`。
+     * 紅米充到 100% 屬 ①。三星 SM-M146B 保護 80% 停充時 `status=4`（不是 FULL）、`level 80 < 90`，所以靠的是 ②——**條件是「低電量充到 ≥80%」，不是「保護 80%」本身**。
+     * **只充一小部分**（例如 20→60%）：①②都不成立，依規則**不會重置**；本機尚未實測，仍待驗證。
+     * **待查**：12-01 實測插電時 `level = 20`（嚴格 `< 20` 不成立）卻仍在拔電後 1 秒重置（11-29 則是從 <15% 充到 80%，符合 ②）。可能是 Samsung 改了條件或插電等級記成 19，資料無法判斷。
+     * **驗證方法**：拔電後**立刻**執行 `adb logcat -d | grep "Resetting battery stats"`，該行會印出 `level`、`status`、`dischargeLevel`，直接看出觸發的條件。
+     * 要保留放電段統計，必須在**拔電前**先 dump 一次；`RESET:TIME` 與拔電事件只差約 1 秒就是這種重置，`battery.py` 會提示。
+   * **統計結束時間 = 插電時間**：`Time on battery` 在插電時停止，插電後才擷取的 dump，放電統計仍停在插電那一刻，充電段不會算進去。
 2. **善用 `device_notes.txt` 記錄測試條件**
    * 在專案根目錄建立 `device_notes.txt`，每行寫入 `機型或IP|測試說明`（例如：`SM-M146B|充電80% 開電池保護 已 reset`），每次抓取時會自動寫入 `*_props.txt` 並印在報告標頭，避免事後忘記測試前提。
 3. **抓取 `Job history` 逾時現場的技巧**

@@ -2,11 +2,17 @@
 # -*- coding: utf-8 -*-
 """
 battery.py - Android dumpsys batterystats 耗電與喚醒分析工具
-版本：v1.3.3
-日期：2026-12-01
+版本：v1.3.4
+日期：2026-12-02
 
 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
   1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v1.3.4（2026-12-02）：
+- 拔電自動重置提示改依 AOSP BatteryStatsImpl 的實際規則（拔電時檢查，且 OEM 可用 config 關閉）：
+  ① 先前 status=FULL 或拔電 level≥90；② 插電時 level<20 且拔電 level≥80；③ 高放電累計≥200%。
+  M146B 在 L80（status 4、非 FULL、<90）拔電仍重置，較符合②，不是①；只充一小部分依規則不會重置，但本機未實測。
+  提示改附驗證指令：拔電後立刻 adb logcat -d | grep "Resetting battery stats"（該行會印出 level／status／dischargeLevel）
 
 v1.3.3（2026-12-01，依 SM-M146B 充電到 80% 的實測修正）：
 - 修正檔頭版本停在 v1.2.6、程式已是 v1.3.2 的不一致；補上本改版檢查表
@@ -130,8 +136,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.3"
-__date__ = "2026-12-01"
+__version__ = "v1.3.4"
+__date__ = "2026-12-02"
 
 STATS_HEADER = "Statistics since last charge:"
 STATS_NEXT_HEADER = "Statistics since last unplugged:"
@@ -1105,8 +1111,9 @@ def reset_unplug_note(bat_text: str, reset_str: str) -> str | None:
     if d > 10:
         return None
     return (
-        f"※ 統計起點在拔電（{evs[-1]:%m-%d %H:%M:%S}）後 {max(d, 0.0):.1f} 秒：疑似拔電自動重置（上一份統計已清除）。"
-        "使用者觀察：紅米充到 100%、三星充到保護上限（SM-M146B 為 80%）才會重置；只充一小部分是否重置未知。"
+        f"※ 統計起點在拔電（{evs[-1]:%m-%d %H:%M:%S}）後 {max(d, 0.0):.1f} 秒：疑似拔電自動重置（上一份統計已清除）。\n"
+        "※ AOSP 規則（拔電時檢查，OEM 可關閉）：①先前 status=FULL 或拔電 level≥90；②插電時 level<20 且拔電 level≥80；③高放電累計≥200%。"
+        "只充一小部分依規則不會重置（本機未實測）。要確認實際觸發條件：拔電後立刻 adb logcat -d | grep \"Resetting battery stats\"。"
     )
 
 
