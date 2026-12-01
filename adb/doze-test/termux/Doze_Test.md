@@ -1,3 +1,39 @@
+## Termux  環境安裝與初始化
+
+
+### 1. 安裝必要套件
+
+```bash
+pkg update && pkg upgrade -y
+pkg install -y android-tools python nmap coreutils
+```
+
+套件用途：
+
+| 套件 | 用途 |
+|---|---|
+| `android-tools` | 提供 ADB 指令 |
+| `python` | 執行 Python 摘要分析 |
+| `nmap` | 掃描本機動態無線除錯 Port |
+| `coreutils` | 提供 `timeout` 等常用工具 |
+
+### 2. 授權外部儲存空間與建立腳本目錄
+
+```bash
+termux-setup-storage
+mkdir -p ~/doze
+```
+
+執行 `termux-setup-storage` 後，依 Android 系統提示授予 Termux 儲存空間權限。
+
+確認下載資料夾存在：
+
+```bash
+ls -ld ~/storage/downloads
+```
+---
+
+
 # Doze Test 腳本與工作流程完整指令手冊
 
 **手冊版本：v1.1.1｜更新日期：2026-12-02**
