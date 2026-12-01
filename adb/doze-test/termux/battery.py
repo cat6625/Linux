@@ -110,7 +110,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.1"
+__version__ = "v1.3.2"
 __date__ = "2026-11-30"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -948,6 +948,9 @@ def charge_counter_ratio(text: str) -> dict | None:
             rows.append((t, int(kv["status"]), int(kv["level"]), int(kv["cc"]), int(kv["current_avg"])))
         except (KeyError, ValueError):
             continue
+    # 多份 battery.txt 的環形緩衝可能重疊：先依（時間, 狀態, 電量, counter）去重，再依時間排序，
+    # 否則同一段充電被重複計入、或時間倒退，會污染電流積分與 counter Δ
+    rows = sorted(set(rows), key=lambda r: r[0])
     best = None
     seg: list = []
     def flush():

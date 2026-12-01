@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.14
-# 更新日期：2026-11-29
+# 版本資訊：v1.9.16
+# 更新日期：2026-12-01
+# v1.9.16：
+#   - 充電檔自動搜尋改為「遞迴」：依 ${SAFE_MODEL}_${SAFE_ID} 在 OUT_DIR 下 -maxdepth 6 找同裝置其他 *_battery.txt（排除本場自己），
+#     且只掛載內容含 status: 2（充電紀錄；同時相容 status:2）的檔案作為 battery.py --charge-file
+#   - 新增手動 --charge-file <檔案>（可重複）；手動指定的檔案不做 status: 2 過濾
+#   - 新增 battery.py 版本防呆：先用 battery.py --help 確認支援 --charge-file，不支援就略過掛載並提示（不中斷報告）
+#   - 無本場 _battery.txt 時不掛載（battery.py 在沒有 dumpsys battery 內容時不會使用 charge-file）
+#   - 新增環境變數 CHARGE_SEARCH_DEPTH（預設 6）、CHARGE_FILE_MAX（預設 10；0 = 不限；取時間最新者）
+# v1.9.15：自動尋找同裝置其他 *_battery.txt 作為 --charge-file（OUT_DIR -maxdepth 4、最多 10 份、未過濾內容）
 # v1.9.14：
 #   - 修正 TCP Port 探測與主機在線判斷
 #   - 修正掃描逾時例外處理
@@ -63,7 +71,9 @@
 #        ./dump_battery.sh -q | --quick-report
 #   4. 批次執行 jobhist.py 長任務與逾時分析（--min 10 --top 10）：
 #        ./dump_battery.sh -j | --jobhist
-#   5. 顯示說明：
+#   5. 手動追加充電紀錄檔（可重複；與自動搜尋的結果合併，僅用於批次抓檔模式）：
+#        ./dump_battery.sh all --charge-file reports/M14/xxx_battery.txt --charge-file other_battery.txt
+#   6. 顯示說明：
 #        ./dump_battery.sh -h | --help
 #
 # 環境變數（可選）：
@@ -73,12 +83,14 @@
 #   SCAN_WORKERS=200                           # Python 併發掃描執行緒數
 #   SKIP_PORT_SCAN=0                           # 設為 1 可跳過掃描（僅嘗試原 port）
 #   OUT_DIR="reports"                          # 報告輸出資料夾
+#   CHARGE_SEARCH_DEPTH=6                      # 自動搜尋同裝置充電檔的遞迴深度（find -maxdepth）
+#   CHARGE_FILE_MAX=10                         # 自動掛載的 --charge-file 上限（取時間最新者；0 = 不限）
 # ==============================================================================
 
 set -u
 
-SCRIPT_VERSION="v1.9.15"
-SCRIPT_DATE="2026-11-29"
+SCRIPT_VERSION="v1.9.16"
+SCRIPT_DATE="2026-12-01"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
 AUTO_SCAN_DEFAULT_IPS="${AUTO_SCAN_DEFAULT_IPS:-1}"
@@ -88,6 +100,13 @@ SCAN_RANGES="${SCAN_RANGES:-5555 30000-49999}"
 SCAN_TIMEOUT="${SCAN_TIMEOUT:-0.12}"
 SCAN_WORKERS="${SCAN_WORKERS:-200}"
 SKIP_PORT_SCAN="${SKIP_PORT_SCAN:-0}"
+CHARGE_SEARCH_DEPTH="${CHARGE_SEARCH_DEPTH:-6}"
+CHARGE_FILE_MAX="${CHARGE_FILE_MAX:-10}"
+[[ "$CHARGE_SEARCH_DEPTH" =~ ^[1-9][0-9]*$ ]] || CHARGE_SEARCH_DEPTH=6
+[[ "$CHARGE_FILE_MAX" =~ ^[0-9]+$ ]] || CHARGE_FILE_MAX=10
+MANUAL_CHARGE_FILES=()        # 由 --charge-file 指定（已驗證存在且非空）
+CHARGE_FILES_FOUND=()         # collect_charge_files 的結果
+BATTERY_CHARGE_SUPPORT=""     # battery.py 是否支援 --charge-file（空 = 尚未檢查）
 TMP_BSTATS=""
 TMP_PROPS=""
 CREATED_FILES=()
@@ -125,6 +144,8 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   -j, --jobhist       批次執行 jobhist.py 長任務/逾時檢查（--min 10 --top 10）
   --wake-history-on   對所有連線裝置開啟 full-wake-history（記錄每次 wakelock，history 會更快寫滿）
   --wake-history-off  對所有連線裝置關閉 full-wake-history
+  --charge-file <檔>  手動追加一份 dumpsys battery 輸出（含充電段）給 battery.py --charge-file，可重複
+                      （批次抓檔模式適用；自動搜尋同裝置 status: 2 的 *_battery.txt 仍會一併掛載）
   all, a              批次抓取所有正常連線裝置的 batterystats（預設會先自動掃描預設 IP）
   <關鍵字>            批次抓取符合 IP 或 Port 關鍵字的裝置
 
@@ -138,6 +159,8 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   FIXED_PORT=5555           # 先試固定 port，成功就不掃描
   FORCE_SCAN=0              # 1 = IP 無回應時仍強制掃描
   OUT_DIR="reports"
+  CHARGE_SEARCH_DEPTH=6     # 自動搜尋同裝置充電檔的遞迴深度
+  CHARGE_FILE_MAX=10        # 自動掛載 --charge-file 上限（0 = 不限）
 
 範例：
   $0                  互動選擇抓取 batterystats（若 offline 會快速掃 port 重連）
@@ -146,6 +169,7 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   $0 -q               批次輸出所有連線裝置的 battery.py 精簡報告
   $0 -j               批次輸出所有連線裝置的 jobhist.py 分析
   $0 -i               進入互動式裝置選擇與 ADB 指令模式
+  $0 all --charge-file old_battery.txt   批次抓取並額外掛載指定的充電紀錄檔
 EOF
 }
 
@@ -974,6 +998,75 @@ interactive_adb_loop() {
   done
 }
 
+# battery.py 是否支援 --charge-file：以 battery.py --help 判斷（結果快取，整個流程只檢查一次）
+battery_supports_charge_file() {
+  if [ -z "$BATTERY_CHARGE_SUPPORT" ]; then
+    local help_text=""
+    BATTERY_CHARGE_SUPPORT=0
+    if [ -n "$PYTHON_BIN" ] && [ -f "battery.py" ]; then
+      help_text=$("$PYTHON_BIN" battery.py --help 2>/dev/null) || help_text=""
+      if grep -q -- '--charge-file' <<< "$help_text"; then
+        BATTERY_CHARGE_SUPPORT=1
+      fi
+    fi
+  fi
+  [ "$BATTERY_CHARGE_SUPPORT" = "1" ]
+}
+
+# 檔案內容是否含充電紀錄（status: 2 或 status:2；不誤中 status: 20 之類）
+has_charge_records() {
+  grep -Eq 'status:[[:space:]]*2([^0-9]|$)' "$1" 2>/dev/null
+}
+
+# 收集要掛載的 --charge-file，結果放在全域 CHARGE_FILES_FOUND
+#   $1 SAFE_MODEL  $2 SAFE_ID  $3 本場 _battery.txt（排除用）
+#   來源 1：手動 --charge-file（不過濾內容）
+#   來源 2：OUT_DIR 遞迴（-maxdepth CHARGE_SEARCH_DEPTH）下同裝置的其他 *_battery.txt，且內容含 status: 2
+collect_charge_files() {
+  local key="${1}_${2}" own="${3:-}" f m base skip
+  local -a auto=()
+  CHARGE_FILES_FOUND=()
+
+  if [ ${#MANUAL_CHARGE_FILES[@]} -gt 0 ]; then
+    for m in "${MANUAL_CHARGE_FILES[@]}"; do
+      [ -n "$own" ] && [ "$m" -ef "$own" ] && continue
+      CHARGE_FILES_FOUND+=("$m")
+    done
+  fi
+
+  if [ -d "$OUT_DIR" ]; then
+    # 以檔名（含時間戳）排序，確保「最新」是依時間而不是依子資料夾名稱
+    while IFS= read -r f; do
+      [ -n "$f" ] && [ -s "$f" ] || continue
+      if [ -n "$own" ] && [ "$f" -ef "$own" ]; then
+        continue
+      fi
+      base="${f##*/}"
+      base="${base%_battery.txt}"
+      # 檔名需為 ${SAFE_MODEL}_${SAFE_ID}_YYYYMMDD_HHMMSS，避免機型名稱互為前綴時誤配
+      [[ "$base" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
+      [ "${BASH_REMATCH[1]}" = "$key" ] || continue
+      has_charge_records "$f" || continue
+      skip=0
+      if [ ${#MANUAL_CHARGE_FILES[@]} -gt 0 ]; then
+        for m in "${MANUAL_CHARGE_FILES[@]}"; do
+          if [ "$f" -ef "$m" ]; then skip=1; break; fi
+        done
+      fi
+      [ "$skip" = "0" ] && auto+=("$f")
+    done < <(find "$OUT_DIR" -maxdepth "$CHARGE_SEARCH_DEPTH" -type f -name "${key}_*_battery.txt" 2>/dev/null \
+              | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-)
+  fi
+
+  if [ ${#auto[@]} -gt 0 ]; then
+    if [ "$CHARGE_FILE_MAX" -gt 0 ] && [ ${#auto[@]} -gt "$CHARGE_FILE_MAX" ]; then
+      auto=("${auto[@]: -$CHARGE_FILE_MAX}")
+    fi
+    CHARGE_FILES_FOUND+=("${auto[@]}")
+  fi
+  return 0
+}
+
 dump_device() {
   local SERIAL="$1"
   local TS="$2"
@@ -1071,14 +1164,22 @@ fi
       report_args+=(--battery-file "${PREFIX}_battery.txt")
     fi
 
-    # 【v1.9.15】自動尋找 OUT_DIR 與子目錄中同裝置的其他 *_battery.txt 作為 --charge-file（最多取最近 10 份）
-    local dev_glob="${SAFE_MODEL}_${SAFE_ID}_*_battery.txt"
-    local hist_bat
-    while IFS= read -r hist_bat; do
-      if [ -s "$hist_bat" ] && [ "$hist_bat" != "${PREFIX}_battery.txt" ]; then
-        report_args+=(--charge-file "$hist_bat")
+    # 【v1.9.16】掛載其他充電紀錄作為 --charge-file：手動指定 + 同裝置遞迴搜尋（只取含 status: 2 者）
+    # battery.py 只有在有本場 dumpsys battery 內容時才會用 charge-file，所以沒有本場 _battery.txt 就不掛載
+    if [ -s "${PREFIX}_battery.txt" ]; then
+      if battery_supports_charge_file; then
+        local cf
+        collect_charge_files "$SAFE_MODEL" "$SAFE_ID" "${PREFIX}_battery.txt"
+        for cf in "${CHARGE_FILES_FOUND[@]+"${CHARGE_FILES_FOUND[@]}"}"; do
+          report_args+=(--charge-file "$cf")
+        done
+        echo "🔋 --charge-file：共掛載 ${#CHARGE_FILES_FOUND[@]} 份（手動 ${#MANUAL_CHARGE_FILES[@]}、含 status: 2 的同裝置檔自動搜尋）"
+      else
+        echo "⚠️ battery.py --help 未列出 --charge-file（需 v1.3.1 以上），略過掛載充電檔。"
       fi
-    done < <(find "$OUT_DIR" -maxdepth 4 -type f -name "$dev_glob" 2>/dev/null | sort | tail -n 10)
+    elif [ ${#MANUAL_CHARGE_FILES[@]} -gt 0 ]; then
+      echo "⚠️ 本場沒有 _battery.txt，battery.py 不會使用 --charge-file，略過。"
+    fi
 
     if "$PYTHON_BIN" battery.py "${report_args[@]}" > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
       CREATED_FILES+=("${PREFIX}_report.txt")
@@ -1090,6 +1191,36 @@ fi
 
   echo "✅ 完成輸出：${PREFIX}_*"
 }
+
+# 預處理 --charge-file（可重複、位置不拘），其餘參數維持原本的位置參數行為
+_posargs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --charge-file|--charge-file=*)
+      if [ "$1" = "--charge-file" ]; then
+        if [ $# -lt 2 ]; then
+          echo "❌ --charge-file 需要指定檔案路徑。"
+          exit 2
+        fi
+        _cf_path="$2"
+        shift 2
+      else
+        _cf_path="${1#--charge-file=}"
+        shift
+      fi
+      if [ -f "$_cf_path" ] && [ -s "$_cf_path" ]; then
+        MANUAL_CHARGE_FILES+=("$_cf_path")
+      else
+        echo "⚠️ --charge-file 檔案不存在或為空，略過：$_cf_path"
+      fi
+      ;;
+    *)
+      _posargs+=("$1")
+      shift
+      ;;
+  esac
+done
+set -- "${_posargs[@]+"${_posargs[@]}"}"
 
 case "${1:-}" in
   -h|--help)
