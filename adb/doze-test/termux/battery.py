@@ -2,8 +2,29 @@
 # -*- coding: utf-8 -*-
 """
 battery.py - Android dumpsys batterystats 耗電與喚醒分析工具
-版本：v1.2.6
-日期：2026-11-27
+版本：v1.3.3
+日期：2026-12-01
+
+【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
+  1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v1.3.3（2026-12-01，依 SM-M146B 充電到 80% 的實測修正）：
+- 修正檔頭版本停在 v1.2.6、程式已是 v1.3.2 的不一致；補上本改版檢查表
+- Battery History：dump 在「充電中」擷取時，放電終點改取 charge 最低的取樣（原本取最後一筆，會變成 L80→L60、
+  48 h、平均 mAh/h 偏低 3 倍）；並標示「之後轉為充電」
+- 每 1% 的 mAh：已判定 counter 為固定單位（如 4.5 mAh/‰）時，改用 單位×10（45.0），不再用 counter ÷ 顯示 level
+  （顯示 level 為整數，L20 的 940.5 mAh 會被算成 47.0）；Battery History 的下降量 ÷ 級距另列為參考
+- --charge-file 改為與本場 battery.txt 合併後取「最長的充電段」（原本本場已有比值就完全不讀 charge-file），
+  並列出各充電段的比值（≥2 段時不再提示需另一段確認）
+- 新增「停充事件」：status 2→4（NOT_CHARGING）且仍插著充電器時，列出電量／counter／電流／電壓／溫度，
+  並與 mProtectionThreshold 比對；註明 BATTERY_CHANGED 的 protection 欄位停充時仍為 0，不能用來判斷
+- 新增統計起點提示：RESET:TIME 與拔電事件（EventLogBuffer）只差 ≤10 秒 → 疑似拔電自動重置。
+  使用者觀察：紅米充到 100%、三星充到保護上限（SM-M146B 為 80%）才會重置；只充一小部分是否重置未知
+- 新增「統計結束 ≈ 插電時間」提示：Time on battery 在插電時停止，插電後的充電段不在放電統計內
+- 修正檔頭重複的「v1.2.3：」行
+
+v1.2.7–v1.3.2：原檔頭未逐版記錄（請自行補上）。程式內可見的相關功能：「充電段實測」（charge_counter_ratio：
+  多份 battery.txt 去重排序、取樣間隔 >10 分鐘斷段）、--charge-file、Charge counter 單位（gcd）推論。
 
 v1.2.6：
 - 新增 Battery History 緩衝區使用率提示（已用 ≥95% 或第一行已不是 RESET:TIME 時，標示最舊紀錄可能已被丟棄，容量與耗電趨勢不能從統計起點起算）
@@ -19,7 +40,6 @@ v1.2.4（依 SM-M146B 的 dumpsys battery 與 history 實測）：
 - threshold / recharge_level / prev_ 類設定標註「設定值或歷史值，不代表目前狀態」
 - 新增 --battery-file；線上模式自動讀取 dumpsys battery
 
-v1.2.3：
 v1.2.3：
 - 報告標頭新增「測試情境」（--context 或 props 的 test_context，使用者記錄）、「統計起點」（Battery History 的 RESET:TIME 與起點 L/charge）、「裝置回報」（props 的 sys.* / settings.*，原樣顯示）
 - 不再把「100% 只對應 4500 mAh」歸因為充電上限／電池保護：batterystats 看不到該設定，改為明列「原因未判定」並列出需補的資料
@@ -110,8 +130,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.2"
-__date__ = "2026-11-30"
+__version__ = "v1.3.3"
+__date__ = "2026-12-01"
 
 STATS_HEADER = "Statistics since last charge:"
 STATS_NEXT_HEADER = "Statistics since last unplugged:"
@@ -886,9 +906,14 @@ def parse_wakeup_reasons(text: str, top_n: int = 10) -> list[dict]:
 
 
 def history_stats(hist: list[tuple[int, int, float]], battery_hours: float | None) -> dict | None:
+    """Battery History 的放電段統計。dump 在充電中擷取時，後段 charge 會回升：
+    放電終點取 charge 最低的取樣（第一次出現），不把充電後的電量當終點。"""
     if len(hist) < 2:
         return None
-    (l0, c0, t0), (l1, c1, t1) = hist[0], hist[-1]
+    min_i = min(range(len(hist)), key=lambda i: (hist[i][1], i))
+    rise = hist[-1][1] - hist[min_i][1]
+    end_i = min_i if (min_i != len(hist) - 1 and rise >= 10) else len(hist) - 1
+    (l0, c0, t0), (l1, c1, t1) = hist[0], hist[end_i]
     dl, dc, dt = l0 - l1, c0 - c1, t1 - t0
     if dl <= 0 or dt <= 0 or dc <= 0:
         return None
@@ -897,6 +922,8 @@ def history_stats(hist: list[tuple[int, int, float]], battery_hours: float | Non
         "l0": l0, "c0": c0, "l1": l1, "c1": c1, "dl": dl, "dc": dc, "dt": dt,
         "per1": per1, "cap100": per1 * 100.0, "reliable": dl >= 5,
         "coverage": (dt / battery_hours) if battery_hours else 1.0,
+        "tail_charging": end_i != len(hist) - 1,
+        "tail_level": hist[-1][0], "tail_rise": rise, "tail_hours": hist[-1][2],
     }
 
 
@@ -932,47 +959,177 @@ def multiuser_note(names: list[str]) -> str | None:
         "它們是同一個 appId 的不同副本，不是不同程式；加總前請先合併。"
     )
 
+BATT_CHANGED_RE = re.compile(
+    r"^(\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\s+Sending ACTION_BATTERY_CHANGED:\s*(.*)$", re.M
+)
+EVENT_RE = re.compile(
+    r"^(\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\s+android\.intent\.action\.(ACTION_POWER_CONNECTED|ACTION_POWER_DISCONNECTED)\s*$",
+    re.M,
+)
+
+
+def _parse_log_ts(ts: str):
+    """dumpsys battery 的 'MM-DD HH:MM:SS(.mmm)'（無年份）→ datetime（年份暫用 2000）；格式不符回傳 None。"""
+    fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in ts else "%Y-%m-%d %H:%M:%S"
+    try:
+        return datetime.strptime("2000-" + ts, fmt)
+    except ValueError:
+        return None
+
+
+def parse_changed_rows(text: str) -> list[dict]:
+    """BattActionChangedLogBuffer 的 ACTION_BATTERY_CHANGED 取樣；缺欄位的值為 None，多份檔案重疊時依內容去重。"""
+    rows: dict[tuple, dict] = {}
+    for m in BATT_CHANGED_RE.finditer(text):
+        t = _parse_log_ts(m.group(1))
+        if t is None:
+            continue
+        kv = dict(re.findall(r"(\w+):(-?[\w.]+)", m.group(2)))
+
+        def _i(k: str) -> int | None:
+            try:
+                return int(kv[k])
+            except (KeyError, ValueError):
+                return None
+
+        r = {"t": t, "status": _i("status"), "level": _i("level"), "cc": _i("cc"), "cur": _i("current_avg"),
+             "volt": _i("voltage"), "temp": _i("temperature"), "ac": kv.get("ac") == "true"}
+        rows[(r["t"], r["status"], r["level"], r["cc"], r["cur"])] = r
+    return sorted(rows.values(), key=lambda r: r["t"])
+
+
 def charge_counter_ratio(text: str) -> dict | None:
     """用 BattActionChangedLogBuffer 的「充電中」連續取樣，比較 counter 增量與 current_avg 對時間的積分。
     ratio = counter Δ / 電流積分；≈1 代表 counter 為真實 mAh，明顯 <1 代表 counter 是縮放值。
-    取樣需 status=2、間隔 ≤10 分鐘、至少 5 筆、電量上升 ≥5%；否則回傳 None（安全略過）。"""
-    import datetime as _dt
-    rows = []
-    for m in re.finditer(r"^(\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\s+Sending ACTION_BATTERY_CHANGED:\s*(.*)$", text, re.M):
-        body = m.group(2)
-        try:
-            kv = dict(re.findall(r"(\w+):(-?[\w.]+)", body))
-            ts = m.group(1)
-            fmt = "%m-%d %H:%M:%S.%f" if "." in ts else "%m-%d %H:%M:%S"
-            t = _dt.datetime.strptime("2000-" + ts, "%Y-" + fmt)
-            rows.append((t, int(kv["status"]), int(kv["level"]), int(kv["cc"]), int(kv["current_avg"])))
-        except (KeyError, ValueError):
-            continue
-    # 多份 battery.txt 的環形緩衝可能重疊：先依（時間, 狀態, 電量, counter）去重，再依時間排序，
+    取樣需 status=2、間隔 ≤10 分鐘、至少 5 筆、電量上升 ≥5%；否則回傳 None（安全略過）。
+    回傳最長的一段（電量上升最多），並在 "segments" 列出所有符合條件的充電段（依時間）。"""
+    # 多份 battery.txt 的環形緩衝可能重疊：parse_changed_rows 已依內容去重並依時間排序，
     # 否則同一段充電被重複計入、或時間倒退，會污染電流積分與 counter Δ
-    rows = sorted(set(rows), key=lambda r: r[0])
-    best = None
-    seg: list = []
-    def flush():
-        nonlocal best
-        if len(seg) >= 5 and seg[-1][2] - seg[0][2] >= 5:
+    rows = [r for r in parse_changed_rows(text) if None not in (r["status"], r["level"], r["cc"], r["cur"])]
+    segs: list[dict] = []
+    seg: list[dict] = []
+
+    def flush() -> None:
+        if len(seg) >= 5 and seg[-1]["level"] - seg[0]["level"] >= 5:
             integ = 0.0
-            for a, b in zip(seg, seg[1:]):
-                integ += (a[4] + b[4]) / 2.0 * (b[0] - a[0]).total_seconds() / 3600.0
-            dcc = (seg[-1][3] - seg[0][3]) / 1000.0
+            for x, y in zip(seg, seg[1:]):
+                integ += (x["cur"] + y["cur"]) / 2.0 * (y["t"] - x["t"]).total_seconds() / 3600.0
+            dcc = (seg[-1]["cc"] - seg[0]["cc"]) / 1000.0
             if integ > 50 and dcc > 0:
-                cand = {"ratio": dcc / integ, "dcc": dcc, "integ": integ, "dl": seg[-1][2] - seg[0][2], "n": len(seg)}
-                if best is None or cand["dl"] > best["dl"]:
-                    best = cand
+                segs.append({
+                    "ratio": dcc / integ, "dcc": dcc, "integ": integ, "n": len(seg),
+                    "dl": seg[-1]["level"] - seg[0]["level"], "l0": seg[0]["level"], "l1": seg[-1]["level"],
+                    "t0": seg[0]["t"], "t1": seg[-1]["t"],
+                })
+
     for r in rows:
-        if r[1] != 2 or r[4] <= 0:
-            flush(); seg = []
+        if r["status"] != 2 or r["cur"] <= 0:
+            flush()
+            seg = []
             continue
-        if seg and (r[0] - seg[-1][0]).total_seconds() > 600:
-            flush(); seg = []
+        if seg and (r["t"] - seg[-1]["t"]).total_seconds() > 600:
+            flush()
+            seg = []
         seg.append(r)
     flush()
+    if not segs:
+        return None
+    best = dict(max(segs, key=lambda x: (x["dl"], x["n"])))
+    best["segments"] = sorted(segs, key=lambda x: x["t0"])
     return best
+
+
+def detect_charge_stop(rows: list[dict]) -> dict | None:
+    """充電中（status 2）轉為 NOT_CHARGING（status 4）且仍插著充電器（ac:true）的最後一次事件。
+    只認「看得到轉換」的取樣；緩衝一開始就是 status 4 的情況不判定。"""
+    ev = None
+    for i in range(1, len(rows)):
+        x, y = rows[i - 1], rows[i]
+        if x["status"] == 2 and y["status"] == 4 and y["ac"] and (y["t"] - x["t"]).total_seconds() <= 600:
+            ev = i
+    if ev is None:
+        return None
+    first = rows[ev]
+    run = [first]
+    for r in rows[ev + 1:]:
+        if r["status"] == 4 and r["ac"]:
+            run.append(r)
+        else:
+            break
+    after = run[1:]
+    out = {"t": first["t"], "level": first["level"], "cc": first["cc"], "cur": first["cur"], "n_after": len(after)}
+    if after:
+        curs = [abs(r["cur"]) for r in after if r["cur"] is not None]
+        out["span_min"] = (after[-1]["t"] - first["t"]).total_seconds() / 60.0
+        out["max_abs_cur"] = max(curs) if curs else None
+        out["volt0"], out["volt1"] = first["volt"], after[-1]["volt"]
+        out["temp0"], out["temp1"] = first["temp"], after[-1]["temp"]
+    return out
+
+
+def _event_datetimes(text: str, kind: str, ref: datetime) -> list[datetime]:
+    """EventLogBuffer 的插拔事件（無年份）→ 以 ref 的年份補齊；晚於 ref 一天以上則視為前一年。"""
+    out: list[datetime] = []
+    for m in EVENT_RE.finditer(text):
+        if m.group(2) != kind:
+            continue
+        t0 = _parse_log_ts(m.group(1))
+        if t0 is None:
+            continue
+        try:
+            t = t0.replace(year=ref.year)
+            if t > ref + timedelta(days=1):
+                t = t.replace(year=ref.year - 1)
+        except ValueError:
+            continue
+        out.append(t)
+    return sorted(out)
+
+
+def reset_unplug_note(bat_text: str, reset_str: str) -> str | None:
+    """RESET:TIME 與拔電事件只差 ≤10 秒 → 拔電自動重置的提示；沒有 battery.txt 或對不上時回傳 None。"""
+    if not bat_text:
+        return None
+    mt = re.match(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})(?:-(\d+))?", reset_str)
+    if not mt:
+        return None
+    try:
+        ms = int((mt.group(7) or "0").ljust(3, "0")[:3])
+        rt = datetime(*[int(x) for x in mt.groups()[:6]], microsecond=ms * 1000)
+    except ValueError:
+        return None
+    evs = [t for t in _event_datetimes(bat_text, "ACTION_POWER_DISCONNECTED", rt) if t <= rt + timedelta(seconds=2)]
+    if not evs:
+        return None
+    d = (rt - evs[-1]).total_seconds()
+    if d > 10:
+        return None
+    return (
+        f"※ 統計起點在拔電（{evs[-1]:%m-%d %H:%M:%S}）後 {max(d, 0.0):.1f} 秒：疑似拔電自動重置（上一份統計已清除）。"
+        "使用者觀察：紅米充到 100%、三星充到保護上限（SM-M146B 為 80%）才會重置；只充一小部分是否重置未知。"
+    )
+
+
+def plug_stop_note(bat_text: str, stats_end: datetime) -> str | None:
+    """統計結束時間 ≈ 插電時間（Time on battery 在插電時停止），且 battery 檔的取樣明顯更晚時提示。"""
+    if not bat_text:
+        return None
+    conns = [t for t in _event_datetimes(bat_text, "ACTION_POWER_CONNECTED", stats_end)
+             if abs((t - stats_end).total_seconds()) <= 10]
+    rows = parse_changed_rows(bat_text)
+    if not conns or not rows:
+        return None
+    try:
+        last = rows[-1]["t"].replace(year=stats_end.year)
+    except ValueError:
+        return None
+    gap_min = (last - stats_end).total_seconds() / 60.0
+    if gap_min < 1:
+        return None
+    return (
+        f"※ 統計結束 ≈ 插電時間 {conns[-1]:%m-%d %H:%M:%S}（Time on battery 在插電時停止）：這份 dump 不是插電當下擷取，"
+        f"battery 檔最後取樣 {last:%m-%d %H:%M:%S}（晚 {gap_min:.0f} 分鐘），插電後的充電段不在放電統計內。"
+    )
 
 
 def counter_unit_mah(info: dict) -> float | None:
@@ -1008,6 +1165,7 @@ def parse_dumpsys_battery(text: str) -> dict:
     cur = [int(x) for x in re.findall(r"\bcurrent_avg:(-?\d+)", text)]
     out["current_avg"] = cur
     out["charge_ratio"] = charge_counter_ratio(text)
+    out["stop_event"] = detect_charge_stop(parse_changed_rows(text))
     for key, pat in (
         ("protect_mode", r"mProtectBatteryMode:\s*(\S+)"),
         ("protect_threshold", r"mProtectionThreshold:\s*(\S+)"),
@@ -1027,7 +1185,17 @@ def battery_service_lines(info: dict) -> list[str]:
     from math import gcd
     lines: list[str] = []
     lvl, cnt = info.get("level"), info.get("counter_uah")
-    if lvl and cnt and lvl >= 10:
+    u_known = counter_unit_mah(info)
+    if lvl and cnt and u_known:
+        permil = cnt / 1000.0 / u_known
+        line = (
+            f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh = {permil:.0f}‰（{permil / 10:.1f}%）"
+            f"→ 每 1% = {u_known * 10:g} mAh（固定單位 {u_known:g} mAh/‰，100% = {u_known * 1000:.0f} mAh）"
+        )
+        if abs(permil / 10 - lvl) >= 0.5:
+            line += f"｜顯示 level 與 counter 換算差 {lvl - permil / 10:+.1f}%（level 為整數顯示，可差約 1 級，不是容量誤差）"
+        lines.append(line)
+    elif lvl and cnt and lvl >= 10:
         lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh → 每 1% ≈ {cnt / 1000 / lvl:.1f} mAh（隱含 100% ≈ {cnt / 1000 / lvl * 100:.0f} mAh）")
     elif lvl and cnt:
         lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh（電量 < 10%：UI 電量與 counter 在低端有偏移，不換算每 1% 與滿電容量）")
@@ -1054,10 +1222,27 @@ def battery_service_lines(info: dict) -> list[str]:
             tail = "counter 與電流積分一致，mAh 可視為真實值"
         else:
             tail = "counter 大於電流積分，電流欄位可能偏低，不做換算"
-        lines.append(
-            f"充電段實測：電量 +{cr['dl']}%（{cr['n']} 筆）｜counter Δ {cr['dcc']:.0f} mAh ÷ 電流積分 {cr['integ']:.0f} mAh = {cr['ratio']:.2f}｜{tail}"
-            "（單一充電段、current_avg 為瞬時值，僅作推論；需另一段不同區間／電流的充電確認）"
+        segs = cr.get("segments") or []
+        src = f"｜來源：{cr['src']}" if cr.get("src") else ""
+        note = (
+            "（current_avg 為瞬時值，僅作推論）" if len(segs) >= 2
+            else "（單一充電段、current_avg 為瞬時值，僅作推論；需另一段不同區間／電流的充電確認）"
         )
+        lines.append(
+            f"充電段實測：電量 +{cr['dl']}%（{cr['n']} 筆）｜counter Δ {cr['dcc']:.0f} mAh ÷ 電流積分 {cr['integ']:.0f} mAh = {cr['ratio']:.2f}｜{tail}{src}{note}"
+        )
+        if len(segs) >= 2:
+            rs = [x["ratio"] for x in segs]
+            spread = max(rs) - min(rs)
+            verdict = (
+                f"比值隨區段變動（差 {spread:.2f}），不是固定常數，換算係數只能當範圍" if spread >= 0.03
+                else "各段比值一致"
+            )
+            lines.append(
+                "各充電段（取樣間隔 ≤10 分鐘才算連續）："
+                + "｜".join(f"L{x['l0']}→L{x['l1']} {x['ratio']:.2f}（{x['n']} 筆）" for x in segs[:6])
+                + f"｜{verdict}"
+            )
     prot = []
     if info.get("protect_mode") is not None:
         prot.append(f"mProtectBatteryMode={info['protect_mode']}")
@@ -1069,6 +1254,31 @@ def battery_service_lines(info: dict) -> list[str]:
         prot.append(f"mProtectionThreshold={info['protect_threshold']}（設定值，非目前狀態）")
     if prot:
         lines.append("保護相關（原樣）：" + "｜".join(prot))
+    se = info.get("stop_event")
+    if se:
+        txt = f"停充事件：{se['t']:%m-%d %H:%M:%S} L{se['level']} status 2→4（NOT_CHARGING，仍插著充電器）｜counter {se['cc'] / 1000:.1f} mAh"
+        if u_known and se.get("cc"):
+            txt += f"（{se['cc'] / 1000 / u_known / 10:.1f}%）"
+        if se.get("cur") is not None:
+            txt += f"｜切換瞬間電流 {se['cur']} mA"
+        if se["n_after"]:
+            txt += f"｜之後 {se['n_after']} 筆（{se['span_min']:.1f} 分鐘）|電流| ≤ {se['max_abs_cur']} mA"
+            if se.get("volt0") is not None and se.get("volt1") is not None:
+                txt += f"、電壓 {se['volt0']}→{se['volt1']} mV"
+            if se.get("temp0") is not None and se.get("temp1") is not None:
+                txt += f"、溫度 {se['temp0'] / 10:.1f}→{se['temp1'] / 10:.1f} °C"
+        lines.append(txt)
+        try:
+            thr_i = int(str(info.get("protect_threshold")))
+        except ValueError:
+            thr_i = None
+        if thr_i is not None and se["level"] == thr_i and str(info.get("protect_mode")) == "1":
+            lines.append(
+                f"※ 停在保護閾值 {thr_i}%（mProtectionThreshold，設定值）且 mProtectBatteryMode=1：判定為電池保護停充；"
+                "BATTERY_CHANGED 的 protection 欄位停充時仍為 0，不能用來判斷保護是否作動。"
+            )
+        elif thr_i is not None:
+            lines.append(f"※ 停充點 L{se['level']} 與保護閾值 {thr_i}%（設定值）不符或保護模式未開，停充原因未判定。")
     health = []
     for key, label in (("bsoh", "BSOH"), ("asoc", "ASOC"), ("first_use", "FirstUseDate"), ("usage", "SavedBatteryUsage")):
         if info.get(key):
@@ -1277,7 +1487,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--props", type=str, default=None, help="離線模式用：getprop 的 key=value 存檔（機型 / Android 版本）")
     parser.add_argument("--battery-file", type=str, default=None, help="dumpsys battery 輸出檔（離線模式用；線上模式會自動讀取）")
     parser.add_argument("--charge-file", type=str, action="append", default=None,
-                        help="含充電段（BattActionChangedLogBuffer，status:2）的另一份 dumpsys battery 輸出檔；僅用來算 counter÷電流積分比值，可重複指定")
+                        help="含充電段（BattActionChangedLogBuffer，status:2）的另一份 dumpsys battery 輸出檔；與本場 battery.txt 合併後取最長充電段算 counter÷電流積分比值，可重複指定")
     parser.add_argument("--context", type=str, default=None, help="測試情境（例如：充電 100%%、未開電池保護、已 batterystats --reset），會原樣印在報告標頭")
     parser.add_argument("--show-source", action="store_true", help="離線模式保留完整來源檔名（預設遮蔽 IP:port）")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__} ({__date__})")
@@ -1322,6 +1532,19 @@ def main() -> None:
     light_doze_mah = find_value(summary, "Device light doze discharge")
     deep_doze_mah = find_value(summary, "Device deep doze discharge")
 
+    bat_text = ""
+    if args.battery_file:
+        try:
+            bat_text = Path(args.battery_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            bat_text = ""
+    elif not offline:
+        try:
+            bat_text = subprocess.run(["adb", "shell", "dumpsys", "battery"], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            bat_text = ""
+
     print(f"=== 裝置與系統資訊（{__version__} / {__date__}）===")
     if offline:
         print(f"資料來源：離線檔案（{args.file if args.show_source else mask_source(args.file)}）")
@@ -1340,6 +1563,9 @@ def main() -> None:
             try:
                 t1 = datetime(*[int(x) for x in mt.groups()]) + timedelta(hours=battery_hours)
                 print(f"統計結束（約）：{t1:%Y-%m-%d %H:%M:%S}（起算時間 + 電池使用時長，可當作這份 dump 的擷取時間）")
+                _pn = plug_stop_note(bat_text, t1)
+                if _pn:
+                    print(_pn)
             except ValueError:
                 pass
     if est_cap:
@@ -1379,6 +1605,9 @@ def main() -> None:
     if reset_m:
         start_txt = f"｜起點 L{hist[0][0]} / charge {hist[0][1]} mAh" if hist else ""
         print(f"統計起點：Battery History 以 RESET:TIME {reset_m.group(1)} 起算（batterystats --reset 或充飽拔電後重置）{start_txt}")
+        _rn = reset_unplug_note(bat_text, reset_m.group(1))
+        if _rn:
+            print(_rn)
     hb = re.search(r"Battery History \((\d+)% used, (\d+)KB used of (\d+)KB", raw_text)
     if hb:
         full = int(hb.group(1)) >= 95
@@ -1393,30 +1622,30 @@ def main() -> None:
         note = "（設定值或歷史值，不代表目前狀態）" if re.search(r"threshold|recharge_level|prev_", k) else ""
         print(f"裝置回報：{k} = {v}{note}")
 
-    bat_text = ""
-    if args.battery_file:
-        try:
-            bat_text = Path(args.battery_file).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            bat_text = ""
-    elif not offline:
-        try:
-            bat_text = subprocess.run(["adb", "shell", "dumpsys", "battery"], capture_output=True, text=True,
-                                      encoding="utf-8", errors="replace", timeout=15).stdout
-        except (OSError, subprocess.SubprocessError):
-            bat_text = ""
     bat_info = parse_dumpsys_battery(bat_text) if bat_text else {}
-    if bat_info and not bat_info.get("charge_ratio") and getattr(args, "charge_file", None):
-        _ctext = ""
+    if bat_info and getattr(args, "charge_file", None):
+        # 與本場合併後取最長的充電段（多份環形緩衝重疊時依內容去重）；比本場自己的更長才採用
+        _ctext = bat_text
+        _n_cf = 0
         for _cf in args.charge_file:
             try:
                 _ctext += "\n" + Path(_cf).read_text(encoding="utf-8", errors="replace")
+                _n_cf += 1
             except OSError:
                 pass
-        if _ctext:
-            bat_info["charge_ratio"] = charge_counter_ratio(_ctext)
+        if _n_cf:
+            _cr = charge_counter_ratio(_ctext)
+            _own = bat_info.get("charge_ratio")
+            if _cr and (not _own or _cr["dl"] > _own["dl"]):
+                _cr["src"] = f"本場 + {_n_cf} 份 charge-file"
+                bat_info["charge_ratio"] = _cr
     bat_lines = battery_service_lines(bat_info) if bat_text else []
     _u = counter_unit_mah(bat_info) if bat_info else None
+    if hinfo and _u:
+        hinfo["per1_raw"] = hinfo["per1"]
+        hinfo["per1"] = _u * 10.0
+        hinfo["cap100"] = _u * 1000.0
+        hinfo["per1_src"] = "counter"
     if _u:
         counter_cap = _u * 1000.0
     elif hinfo and hinfo["reliable"] and est_cap and abs(hinfo["per1"] * 100 / est_cap - 1) > 0.08:
@@ -1601,10 +1830,22 @@ def main() -> None:
             rng = f"{cap_lo:.0f}–{cap_hi:.0f}" if cap_hi else f"≥ {cap_lo:.0f}"
             print(f"電量下降 {lo_p}–{hi_p}%｜Discharge {discharge:.0f} mAh → 隱含滿電容量 {rng} mAh（以 Discharge 換算；Discharge 是否為量測值見上方判斷）")
         if hinfo:
+            if hinfo.get("per1_src"):
+                _p1 = (
+                    f"每 1% = {hinfo['per1']:g} mAh（counter 固定單位；下降量 ÷ 級距 = {hinfo['per1_raw']:.1f}，含起訖 ±1 級誤差）"
+                    f"（滿電 = {hinfo['cap100']:.0f} mAh）"
+                )
+            else:
+                _p1 = f"每 1% ≈ {hinfo['per1']:.1f} mAh（隱含滿電 ≈ {hinfo['cap100']:.0f} mAh）"
             print(
                 f"Battery History：L{hinfo['l0']} {hinfo['c0']} mAh → L{hinfo['l1']} {hinfo['c1']} mAh｜下降 {hinfo['dc']} mAh / {hinfo['dl']}% / {hinfo['dt']:.2f} h"
-                f"｜每 1% ≈ {hinfo['per1']:.1f} mAh（隱含滿電 ≈ {hinfo['cap100']:.0f} mAh）｜平均 {hinfo['dc'] / hinfo['dt']:.1f} mAh/h"
+                f"｜{_p1}｜平均 {hinfo['dc'] / hinfo['dt']:.1f} mAh/h"
             )
+            if hinfo.get("tail_charging"):
+                print(
+                    f"※ Battery History 在 L{hinfo['l1']} 之後轉為充電（dump 擷取時 L{hinfo['tail_level']}，charge 回升 {hinfo['tail_rise']} mAh）："
+                    f"放電終點取最低點（{hinfo['dt']:.2f} h），不含充電段。"
+                )
             if hinfo["coverage"] < 0.95 and battery_hours:
                 print(
                     f"※ Battery History 只涵蓋 {hinfo['dt']:.1f} h / 統計 {battery_hours:.1f} h（緩衝區已截斷，起點 L{hinfo['l0']} 非統計起點）："
