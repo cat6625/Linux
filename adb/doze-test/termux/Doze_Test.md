@@ -1,13 +1,13 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.1｜更新日期：2026-12-02**
+**手冊版本：v1.1.2｜更新日期：2026-12-02**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
 | 檔案 | 版本 |
 | --- | --- |
-| `battery.py` | v1.3.4 |
-| `dump_battery.sh` | v1.9.16 |
+| `battery.py` | v1.3.5 |
+| `dump_battery.sh` | v1.9.17 |
 | `batch-battery.sh` | v1.1.1 |
 | `verify_battery_pipeline.py` | v1.1.0 |
 
@@ -18,6 +18,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.2（2026-12-02）**：`dump_battery.sh` 新增 `--charge-log`（充電中連續取樣，給沒有 `BattActionChangedLogBuffer` 的機型如 SM-M127F）；`battery.py` 更新至 v1.3.5（低電量「每 1%」與「千分比對照」假警告修正）。
 * **v1.1.1（2026-12-02）**：「拔電後統計重置」改依 AOSP 規則重寫（見第六節）；`battery.py` 更新至 v1.3.4。
 * **v1.1.0（2026-12-01）**：新增版本對照表與改版檢查表；`batch-battery.sh` 結束代碼改為 `250`／`251`（原 `2`／`1` 與失敗場數撞號）；`verify_battery_pipeline.py` 新增版號一致性檢查與 `--charge-max`、`--fail-on-diff`、`-V`；`battery.py` 更新至 v1.3.3；新增「拔電後統計重置」與「停充事件」說明。
 * v1.0.0：初版。
@@ -33,7 +34,7 @@
 | `dump_battery.sh` | 連線 ADB 裝置、擷取 `batterystats` / `battery` / `props` / `jobhist`，並產出精華檔與分析報告 | 預設輸出至 `reports/`，不分機型集中存放（`v1.9.16`） |
 | `batch-battery.sh` | 離線批次重跑 `battery.py`（使用既有歷史原始檔） | 預設掃描 `reports`（含子目錄），輸出至 `reports/reports/`，避免覆蓋舊報告（`v1.1.1`） |
 | `verify_battery_pipeline.py` | 自動化語法檢查、樣本執行、欄位合理性檢查、批次報告交叉比對與基準快照比對 | 支援 `--save-baseline` 與 `--baseline-dir` 做回歸比對 |
-| `battery.py` | 電池與待機耗電分析核心腳本 | 目前版本為 `v1.3.4` |
+| `battery.py` | 電池與待機耗電分析核心腳本 | 目前版本為 `v1.3.5` |
 | `battery_extract.py` | 擷取 `*_raw.txt` 精華檔（`*_extract.txt`） | 由 `dump_battery.sh` 自動呼叫 |
 | `jobhist.py` | 分析 `dumpsys jobscheduler` 長任務與逾時紀錄 | 支援管線輸入（`-`）與 `--min`、`--top` 參數 |
 | `device_notes.txt` | 裝置測試情境設定檔（選填） | 格式為 `機型或IP|說明`，會自動寫入 `*_props.txt` 並印在報告標頭 |
@@ -45,7 +46,7 @@
 
 ---
 
-## 二、 `dump_battery.sh`（v1.9.16）：裝置連線與資料擷取
+## 二、 `dump_battery.sh`（v1.9.17）：裝置連線與資料擷取
 
 ### 腳本目的
 
@@ -82,7 +83,10 @@ bash dump_battery.sh --wake-history-off
 # 9. 手動追加充電紀錄檔（可重複指定）
 bash dump_battery.sh all --charge-file reports/SM-M146B_xxx_battery.txt
 
-# 10. 查看完整說明
+# 10. 充電中連續取樣（插著充電器；預設每 60 秒一筆、共 15 分鐘；Ctrl-C 可提早結束）
+bash dump_battery.sh --charge-log 60 20
+
+# 11. 查看完整說明
 bash dump_battery.sh --help
 ```
 
@@ -188,6 +192,7 @@ python3 verify_battery_pipeline.py -V
    * **抓取時機**：針對 `Charge counter` 有縮放比例的機型（如 Samsung SM-M146B 實測 counter ÷ 電流積分 0.70–0.74，隨電量區段略有變動，不是固定常數），需在**充電進行中（建議電量 20% → 70% 穩定快充區間）且尚未拔掉充電線前**執行 `dump_battery.sh` 抓取。一旦拔線，`status` 會立刻轉為 `3`（放電），便無法作為充電積分依據。
    * **檔名規範**：`dump_battery.sh` 與 `batch-battery.sh` 會透過正規表達式 `^(.+)_[0-9]{8}_[0-9]{6}$` 比對同裝置檔案。將有效充電檔移入 `reports/處理/keep/<機型>/` 時，**請保持原始 `機型_dev代號_YYYYMMDD_HHMMSS_battery.txt` 命名格式**（勿在中間或尾端隨意插入額外文字），腳本即可自動識別並掛載。
    * **完整度**：`battery.py` v1.3.3 起會把本場與 `--charge-file` 合併、取**最長的連續充電段**（取樣間隔須 ≤ 10 分鐘），並列出各段比值。環形緩衝約涵蓋 30 分鐘，充電時請**每 20 分鐘內抓一次**，否則中間會斷段（M14 實測 17:41→17:56 有 14.5 分鐘缺口）。
+   * **沒有 `BattActionChangedLogBuffer` 的機型（如 SM-M127F / Android 13）**：battery 檔只有單一瞬時電流，`battery.py` 算不出「充電段實測」。請在充電中執行 `bash dump_battery.sh --charge-log 60 20`，它會寫出 `機型_dev代號_時間_battery.txt`（ACTION_BATTERY_CHANGED 格式逐筆取樣）；留在 `reports/` 下會被自動掛載為 `--charge-file`。注意該檔的 `current_avg` 其實是 `current now` 瞬時值，且至少要 5 筆、間隔 ≤ 10 分鐘、電量上升 ≥ 5%（約 10 分鐘以上）才會被採用。
    * **停充事件**：充電到保護上限（Samsung 80%）時，`BATTERY_CHANGED` 會出現 `status 2→4`（`NOT_CHARGING`，仍插著充電器）、電流掉到約 0；`protection` 欄位停充時仍為 `0`，**不能用它判斷保護是否作動**，報告改用「停充事件」判斷。
    * **拔電後統計何時重置（AOSP `BatteryStatsImpl`，拔電時檢查；OEM 可用 config 關閉）**：
      ① 先前 `status=FULL`，或拔電 `level ≥ 90`；② 插電時 `level < 20` **且**拔電 `level ≥ 80`；③ 高放電累計 `≥ 200%`。

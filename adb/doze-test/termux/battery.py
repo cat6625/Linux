@@ -2,11 +2,19 @@
 # -*- coding: utf-8 -*-
 """
 battery.py - Android dumpsys batterystats 耗電與喚醒分析工具
-版本：v1.3.4
+版本：v1.3.5
 日期：2026-12-02
 
 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
   1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v1.3.5（2026-12-02，依 SM-M127F 充電前／充電中兩份報告修正）：
+- 修正低電量的「每 1% ≈ N mAh」與「千分比對照」假警告：整數 level 在低電量時會讓 counter ÷ level 高估
+  （M12 L21：1100 mAh ÷ 21 = 52.4，實際約 50；因此「與 Discharge 差 +5.2%」是假警告，L71 時只差 0.5%）。
+  現在 counter ÷ level 只在 level ≥ 40 時當每‰單位，低於 40 且 Battery History 的每 1% 可靠時改用 history（即使只涵蓋部分統計期間），
+  只剩 level 20–39 且沒有 history 時才退回 counter ÷ level，並註明誤差；電量服務狀態那一行也加註低電量的高估幅度
+- 與 dump_battery.sh v1.9.17 的 --charge-log 搭配：該模式產生的 *_battery.txt（ACTION_BATTERY_CHANGED 格式的逐筆取樣）
+  可直接當 --charge-file，給沒有 BattActionChangedLogBuffer 的機型（如 M12 / Android 13）算 counter÷電流積分
 
 v1.3.4（2026-12-02）：
 - 拔電自動重置提示改依 AOSP BatteryStatsImpl 的實際規則（拔電時檢查，且 OEM 可用 config 關閉）：
@@ -136,7 +144,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.4"
+__version__ = "v1.3.5"
 __date__ = "2026-12-02"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -1203,7 +1211,8 @@ def battery_service_lines(info: dict) -> list[str]:
             line += f"｜顯示 level 與 counter 換算差 {lvl - permil / 10:+.1f}%（level 為整數顯示，可差約 1 級，不是容量誤差）"
         lines.append(line)
     elif lvl and cnt and lvl >= 10:
-        lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh → 每 1% ≈ {cnt / 1000 / lvl:.1f} mAh（隱含 100% ≈ {cnt / 1000 / lvl * 100:.0f} mAh）")
+        _lowlv = f"｜level 為整數，L{lvl} 時最多高估約 {100.0 / lvl:.0f}%，每 1% 請以 Battery History 為準" if lvl < 40 else ""
+        lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh → 每 1% ≈ {cnt / 1000 / lvl:.1f} mAh（隱含 100% ≈ {cnt / 1000 / lvl * 100:.0f} mAh）{_lowlv}")
     elif lvl and cnt:
         lines.append(f"目前 level {lvl}%｜Charge counter {cnt / 1000:.1f} mAh（電量 < 10%：UI 電量與 counter 在低端有偏移，不換算每 1% 與滿電容量）")
     samples = [c for c in info.get("cc_samples", []) if c > 0]
@@ -1718,14 +1727,20 @@ def main() -> None:
             pm_on = _pm("Amount discharged permil while screen on")
             pm_off = _pm("Amount discharged permil while screen off")
             pm_doze = _pm("Amount discharged permil while screen doze") or 0.0
-            # 每‰ 單位優先序：固定單位機型 → battery.txt 的 counter ÷ level（level≥20）→ history 每 1% ÷ 10（僅在 history 涵蓋 ≥95% 時）
+            # 每‰ 單位優先序：固定單位機型 → counter ÷ level（level≥40，整數 level 的高估 ≤2.5%）
+            #   → history 每 1% ÷ 10（涵蓋 ≥95% 用全程；低電量時局部視窗也可用，每 1% 的 mAh 與涵蓋範圍無關）
+            #   → 最後才退回 level 20–39 的 counter ÷ level（高估可達 2.5–5%）
             pm_unit, pm_src = None, ""
+            _blv = (bat_info.get("level") or 0) if bat_info else 0
             if _u:
                 pm_unit, pm_src = _u, "固定單位"
-            elif bat_info and (bat_info.get("level") or 0) >= 20 and bat_info.get("counter_uah"):
-                pm_unit, pm_src = bat_info["counter_uah"] / 1000.0 / bat_info["level"] / 10.0, "counter ÷ level"
-            elif hinfo and hinfo["reliable"] and hinfo["coverage"] >= 0.95:
-                pm_unit, pm_src = hinfo["per1"] / 10.0, "history 每 1% ÷ 10"
+            elif bat_info and _blv >= 40 and bat_info.get("counter_uah"):
+                pm_unit, pm_src = bat_info["counter_uah"] / 1000.0 / _blv / 10.0, "counter ÷ level"
+            elif hinfo and hinfo["reliable"] and (hinfo["coverage"] >= 0.95 or (0 < _blv < 40)):
+                pm_unit = hinfo["per1"] / 10.0
+                pm_src = "history 每 1% ÷ 10" + ("" if hinfo["coverage"] >= 0.95 else "（局部視窗）")
+            elif bat_info and _blv >= 20 and bat_info.get("counter_uah"):
+                pm_unit, pm_src = bat_info["counter_uah"] / 1000.0 / _blv / 10.0, f"counter ÷ level，L{_blv} 約高估 {100.0 / _blv:.0f}%"
             if pm_unit and pm_on is not None and pm_off is not None and discharge > 0:
                 pm_tot = pm_on + pm_off + pm_doze
                 pm_mah = pm_tot * pm_unit
