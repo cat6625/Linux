@@ -2,11 +2,19 @@
 # -*- coding: utf-8 -*-
 """
 battery.py - Android dumpsys batterystats 耗電與喚醒分析工具
-版本：v1.3.5
+版本：v1.3.6
 日期：2026-12-02
 
 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
   1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v1.3.6（2026-12-02）：
+- 修正拔電重置提示（v1.3.4 把三星 80%／85% 保護歸因於「②低電量充到 ≥80%」是錯的）。SM-M127F 實測 logcat：
+  Resetting battery stats: level=85 status=4 dischargeLevel=85 lowAmount=77 highAmount=79
+  對照 AOSP 條件 ①status=FULL 或 level≥90 ②dischargeLevel<20 且 level≥80 ③highAmount≥200，三項都不成立卻仍重置，
+  所以三星在「保護上限停充（status=4）後拔電」的重置不是 AOSP 原規則，是廠商另加的（推論）。
+  M146B（L80）、M127F（L85）都是在保護上限拔電；只充一部分（例如 20→60%）是否重置仍未知
+  （驗證：拔電後立刻 adb logcat -d | grep "Resetting battery stats"，沒有這行就是沒重置）
 
 v1.3.5（2026-12-02，依 SM-M127F 充電前／充電中兩份報告修正）：
 - 修正低電量的「每 1% ≈ N mAh」與「千分比對照」假警告：整數 level 在低電量時會讓 counter ÷ level 高估
@@ -144,7 +152,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.5"
+__version__ = "v1.3.6"
 __date__ = "2026-12-02"
 
 STATS_HEADER = "Statistics since last charge:"
@@ -1120,8 +1128,9 @@ def reset_unplug_note(bat_text: str, reset_str: str) -> str | None:
         return None
     return (
         f"※ 統計起點在拔電（{evs[-1]:%m-%d %H:%M:%S}）後 {max(d, 0.0):.1f} 秒：疑似拔電自動重置（上一份統計已清除）。\n"
-        "※ AOSP 規則（拔電時檢查，OEM 可關閉）：①先前 status=FULL 或拔電 level≥90；②插電時 level<20 且拔電 level≥80；③高放電累計≥200%。"
-        "只充一小部分依規則不會重置（本機未實測）。要確認實際觸發條件：拔電後立刻 adb logcat -d | grep \"Resetting battery stats\"。"
+        "※ AOSP 規則（拔電時檢查）：①先前 status=FULL 或拔電 level≥90；②dischargeLevel<20 且拔電 level≥80；③高放電累計≥200%。"
+        "三星在保護上限停充（status=4）後拔電也會重置：M127F 實測 level=85 status=4 dischargeLevel=85 highAmount=79，三項 AOSP 條件都不成立，"
+        "應是廠商另加的規則（推論）。只充一部分是否重置未知；拔電後立刻 adb logcat -d | grep \"Resetting battery stats\" 可直接確認。"
     )
 
 

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.17
+# 版本資訊：v1.9.18
 # 更新日期：2026-12-02
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.9.18（2026-12-02）：
+#   - --charge-log 預設只取樣「目前插著充電器」的裝置（ac／usb／wireless 任一為 true）；沒插電的裝置會列出並略過
+#     （原本會抓所有連線裝置，M146B 放電中也被記了 20 分鐘）。可加第三個參數用關鍵字指定裝置（比對序號／IP／機型，不分大小寫），
+#     或設 CHARGE_LOG_ALL=1 強制取樣全部連線裝置；全部裝置都沒插電時不建立檔案、結束代碼 1
 # v1.9.17（2026-12-02）：
 #   - 新增 --charge-log [取樣間隔秒=60] [持續分鐘=15]：充電中每隔 N 秒讀一次 dumpsys battery（level／status／current now／
 #     voltage／temperature／charge counter），寫成 ${SAFE_MODEL}_${SAFE_ID}_${TS}_battery.txt，每行比照
@@ -99,7 +103,7 @@
 
 set -u
 
-SCRIPT_VERSION="v1.9.17"
+SCRIPT_VERSION="v1.9.18"
 SCRIPT_DATE="2026-12-02"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
@@ -154,7 +158,8 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   -j, --jobhist       批次執行 jobhist.py 長任務/逾時檢查（--min 10 --top 10）
   --wake-history-on   對所有連線裝置開啟 full-wake-history（記錄每次 wakelock，history 會更快寫滿）
   --wake-history-off  對所有連線裝置關閉 full-wake-history
-  --charge-log [秒] [分]  充電中連續取樣（預設每 60 秒、持續 15 分鐘；Ctrl-C 可提早結束），輸出可直接當 --charge-file 的 *_battery.txt
+  --charge-log [秒] [分] [關鍵字]  充電中連續取樣（預設每 60 秒、持續 15 分鐘；Ctrl-C 可提早結束），輸出可直接當 --charge-file 的 *_battery.txt
+                      預設只取樣「插著充電器」的裝置；可用關鍵字（序號／IP／機型）指定，CHARGE_LOG_ALL=1 則取樣全部連線裝置
                       （給沒有 BattActionChangedLogBuffer 的機型，如 SM-M127F；需先插上充電器）
   --charge-file <檔>  手動追加一份 dumpsys battery 輸出（含充電段）給 battery.py --charge-file，可重複
                       （批次抓檔模式適用；自動搜尋同裝置 status: 2 的 *_battery.txt 仍會一併掛載）
@@ -182,7 +187,8 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   $0 -j               批次輸出所有連線裝置的 jobhist.py 分析
   $0 -i               進入互動式裝置選擇與 ADB 指令模式
   $0 all --charge-file old_battery.txt   批次抓取並額外掛載指定的充電紀錄檔
-  $0 --charge-log 60 20   插著充電器，每 60 秒取樣一次、共 20 分鐘
+  $0 --charge-log 60 20          每 60 秒取樣一次、共 20 分鐘（只取樣插著充電器的裝置）
+  $0 --charge-log 60 20 M127F    只取樣機型含 M127F 的裝置
 EOF
 }
 
@@ -686,7 +692,7 @@ charge_log_sample() {
 
 # 【v1.9.17】充電中連續取樣：$1 取樣間隔秒（5–600，預設 60）、$2 持續分鐘（1–720，預設 15）
 batch_charge_log() {
-  local interval="${1:-60}" minutes="${2:-15}"
+  local interval="${1:-60}" minutes="${2:-15}" keyword="${3:-}" kw_lc probe label skipped=0
   if ! [[ "$interval" =~ ^[0-9]+$ ]] || [ "$interval" -lt 5 ] || [ "$interval" -gt 600 ]; then
     echo "錯誤：取樣間隔需為 5–600 秒（目前：$interval）。"
     exit 2
@@ -698,11 +704,26 @@ batch_charge_log() {
   prepare_batch_devices || exit 1
 
   local ts dev model safe_model safe_id f i line end now n_ok
+  kw_lc=$(printf '%s' "$keyword" | tr '[:upper:]' '[:lower:]')
   local -a devs=() files=() counts=() charging=()
   ts=$(date +%Y%m%d_%H%M%S)
   for dev in "${DEVICES[@]}"; do
     model=$(get_model "$dev")
     model="${model:-未知型號}"
+    label="[$model] ($dev)"
+    if [ -n "$kw_lc" ]; then
+      case "$(printf '%s %s' "$dev" "$model" | tr '[:upper:]' '[:lower:]')" in
+        *"$kw_lc"*) ;;
+        *) echo "⏭ $label 與關鍵字「$keyword」不符，略過"; skipped=$((skipped + 1)); continue ;;
+      esac
+    fi
+    if [ "${CHARGE_LOG_ALL:-0}" != "1" ]; then
+      probe=$(charge_log_sample "$dev") || probe=""
+      case "$probe" in
+        *"ac:true"*) ;;
+        *) echo "⏭ $label 目前沒有插著充電器（或讀不到電池狀態），略過（CHARGE_LOG_ALL=1 可強制取樣）"; skipped=$((skipped + 1)); continue ;;
+      esac
+    fi
     safe_model=$(sanitize_id "$model")
     safe_id=$(anon_id "$dev")
     f="${OUT_DIR}/${safe_model}_${safe_id}_${ts}_battery.txt"
@@ -715,6 +736,10 @@ batch_charge_log() {
     echo "📱 [$model] ($dev) -> $f"
   done
 
+  if [ ${#devs[@]} -eq 0 ]; then
+    echo "❌ 沒有可取樣的裝置（略過 ${skipped} 台）。請確認已插上充電器，或用關鍵字／CHARGE_LOG_ALL=1 指定。"
+    exit 1
+  fi
   echo "開始充電取樣：每 ${interval} 秒、持續 ${minutes} 分鐘（Ctrl-C 可提早結束）。請確認已插上充電器。"
   CHARGE_LOG_STOP=0
   trap 'CHARGE_LOG_STOP=1' INT
@@ -1347,7 +1372,7 @@ case "${1:-}" in
     exit 0
     ;;
   --charge-log)
-    batch_charge_log "${2:-60}" "${3:-15}"
+    batch_charge_log "${2:-60}" "${3:-15}" "${4:-}"
     exit 0
     ;;
   --wake-history-on)
