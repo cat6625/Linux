@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
+# 版本：v1.0.0
+# 日期：2026-11-26
+
 import re
 import sys
 import os
 import glob
+
+
+__version__ = "v1.0.0"
+__date__ = "2026-11-26"
 
 def mask_email(match):
     user = match.group(1)

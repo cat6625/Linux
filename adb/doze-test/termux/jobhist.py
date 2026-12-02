@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 __version__ = "v1.3.3"
+__date__ = "2026-11-30"
 
 STRICT_MASK = False
 

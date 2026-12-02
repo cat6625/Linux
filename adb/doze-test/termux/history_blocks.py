@@ -46,6 +46,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 __version__ = "v1.1.2"
+__date__ = "2026-11-27"
 
 LINE_RE = re.compile(
     r"^\s*(0|\+?(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?\d+ms)\s+\(\d+\)\s+(\d{3})\s+(.*)$"

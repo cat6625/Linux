@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+# 版本：v1.0.0
+# 日期：2026-11-25
 import argparse
 import glob
 import os
 import re
 import sys
+
+
+__version__ = "v1.0.0"
+__date__ = "2026-11-25"
 
 def parse_args():
     p = argparse.ArgumentParser(description="批次過濾 .txt 關鍵字並輸出結果")
