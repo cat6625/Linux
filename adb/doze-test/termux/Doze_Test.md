@@ -1,14 +1,15 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.3｜更新日期：2026-12-02**
+**手冊版本：v1.1.4｜更新日期：2026-12-03**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
 | 檔案 | 版本 |
 | --- | --- |
 | `battery.py` | v1.3.6 |
-| `dump_battery.sh` | v1.9.18 |
+| `dump_battery.sh` | v1.9.19 |
 | `batch-battery.sh` | v1.1.1 |
+| `battery_extract.py` | v2.3.4 |
 | `verify_battery_pipeline.py` | v1.1.0 |
 
 ### 改版檢查表（修正指南）
@@ -18,6 +19,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.4（2026-12-03）**：`battery_extract.py` 更新至 v2.3.4（精華檔新增第 8 節 history 最小原始格式，`battery.py -f xxx_extract.txt` 可直接讀到 history，不必再手動 grep／cat 合併；修正充電中擷取時第 7 節把充電後電量當終點的問題）；Q4 改寫；`dump_battery.sh` 更新至 v1.9.19（`--charge-log` 電流單位判斷修正）；第八節補上 SM-T220 的充電到 80% 與拔電實測。
 * **v1.1.3（2026-12-02）**：更正「拔電後統計何時重置」——M127F 實測 logcat 顯示三星保護上限拔電的重置不符合 AOSP 任何一項條件（先前手冊把它歸為「低電量充到 ≥80%」是錯的）；新增第八節機型實測紀錄與 Q4（raw 太大時的替代做法）；`dump_battery.sh --charge-log` 改為預設只取樣插著充電器的裝置並可用關鍵字指定（v1.9.18）；`battery.py` 更新至 v1.3.6。
 * **v1.1.2（2026-12-02）**：`dump_battery.sh` 新增 `--charge-log`（充電中連續取樣，給沒有 `BattActionChangedLogBuffer` 的機型如 SM-M127F）；`battery.py` 更新至 v1.3.5（低電量「每 1%」與「千分比對照」假警告修正）。
 * **v1.1.1（2026-12-02）**：「拔電後統計重置」改依 AOSP 規則重寫（見第六節）；`battery.py` 更新至 v1.3.4。
@@ -47,7 +49,7 @@
 
 ---
 
-## 二、 `dump_battery.sh`（v1.9.18）：裝置連線與資料擷取
+## 二、 `dump_battery.sh`（v1.9.19）：裝置連線與資料擷取
 
 ### 腳本目的
 
@@ -220,8 +222,9 @@ python3 verify_battery_pipeline.py -V
 * **Q3：需要把報告分享給外部 AI 分析時如何保護隱私？**
   * `dump_battery.sh` 與 `batch-battery.sh` 預設已開啟 `--strict-mask`（將所有 Email 遮蔽為 `[EMAIL]`）並隱藏區網 IP。**切勿分享 `*_meta.txt` 或未遮蔽的 `*_raw.txt`**（`*_meta.txt` 內含裝置真實硬體序號）。
 * **Q4：`*_raw.txt` 太大，要給別人（或給 AI）分析時怎麼辦？**
-  * `dump_battery.sh` 會自動產生精華檔 `*_extract.txt`（安全分享模式）。`battery.py -f xxx_extract.txt --battery-file xxx_battery.txt` 就能產出大部分段落；但精華檔**沒有 Battery History**，所以缺「統計起點」「容量對照（history）」「拔電重置／插電停止提示」，統計起算時間也會被遮成 `[TIMESTAMP]`。
-  * 要補上 history 又不想傳整份 raw，只取需要的行（每行都有 `charge=`，且只含電量、電壓、事件旗標）：
+  * **v2.3.4 以後的精華檔（`*_extract.txt`）直接就夠用**：它新增第 8 節「Battery History 最小原始格式」（只含 offset／電量級距／`charge=`，約 14 KB，時間戳遮蔽），`battery.py -f xxx_extract.txt --battery-file xxx_battery.txt --props xxx_props.txt` 就能算出統計起訖、每 1%、放電終點與容量對照，也會保留「history 已被截斷」的提示。已用真實 M127F history 驗證，與完整 raw 的 Battery History 輸出一致。
+  * 精華檔**沒有**需要絕對時間的提示（拔電重置、插電停止），因為時間戳在安全模式下被遮蔽；要這些提示請用完整 raw，或用 `--raw` 產生不遮蔽的精華檔（僅自己看）。
+  * **舊版精華檔（≤ v2.3.3）**只有第 7 節的文字摘要，`battery.py` 讀不到 history。補救：
 
     ```bash
     grep -E '^ *Battery History|RESET:TIME|\) TIME:|charge=' xxx_raw.txt > xxx_hist.txt
@@ -229,18 +232,22 @@ python3 verify_battery_pipeline.py -V
     python3 battery.py -f xxx_combined.txt -n 20 -m --merge-wl --strict-mask --battery-file xxx_battery.txt --props xxx_props.txt
     ```
 
-    已用合成資料驗證：`xxx_combined.txt` 與完整 raw 的 Battery History、統計起點、緩衝區使用率輸出完全相同。history 行含 uid 與事件旗標，分享前請自行確認內容。
+    history 行含 uid 與事件旗標，分享前請自行確認內容。
 
 ---
 
 ## 八、 機型實測紀錄（2026-12-02）
 
-| 項目 | SM-M146B（Android 15） | SM-M127F（Android 13） | SM-T220（A7 Lite，Termux 本機 adb） |
+| 項目 | SM-M146B（Android 15） | SM-M127F（Android 13） | SM-T220（A7 Lite，Android 14，Termux 本機 adb） |
 | --- | --- | --- | --- |
 | `BattActionChangedLogBuffer` | 有（約 30 分鐘、2 分鐘一筆） | **沒有**，需用 `--charge-log` | 未檢查；`--charge-log` 21 筆正常 |
 | `Charge counter` | 4.5 mAh/‰（100% = 4500），counter ÷ 電流積分 0.70–0.74 | 5 mAh 步進（100% ≈ 5000，官方典型 5000 mAh）；是否為正規化值未定 | **每 1% 才更新**（= level × 29.46 mAh，100% = 2946），不能用來積分 |
-| 保護停充 | 80%：status 4、counter 3600.0 mAh（80.0%）、電流 -7 mA | 85%：status 4、counter 4250.0 mAh（85.0%）、`current now` 0 | 未測 |
-| 拔電後重置（logcat） | L80、status 4 → 1 秒內重置 | `level=85 status=4 dischargeLevel=85 lowAmount=77 highAmount=79` → 重置 | 未測 |
+| 保護停充 | 80%：status 4、counter 3600.0 mAh（80.0%）、電流 -7 mA | 85%：status 4、counter 4250.0 mAh（85.0%）、`current now` 0 | 80%：status 4、counter 2356.8 mAh（80.0%）、`current now` 7800 µA（7.8 mA）；dumpsys 有 `mProtectionThreshold: 80` |
+| 拔電後重置 | L80、status 4 → 1 秒內重置 | logcat：`level=85 status=4 dischargeLevel=85 lowAmount=77 highAmount=79` → 重置 | L80 拔電後 `RESET:TIME` 08:54:56.200、起點 L80（兩份 dump 08:52:41／08:55:08 之間）→ 推論同樣重置；T220 沒有 EventLogBuffer，也沒抓 logcat，未直接證實 |
+| `current now` 單位 | mA | mA | **µA**（`mSavedBatteryMaxCurrent` 2739000；`-722000` = -722 mA） |
 
-* **T220 的 `current now`** 在 `--charge-log` 裡常連續數分鐘維持同一個值（例如 421 mA 連續 5 筆），可能更新很慢；20 分鐘內電量 L8→L10，電流樣本平均約 300 mA，積分約 114 mAh，與「真實 1% ≈ 51 mAh（若官方容量為 5100 mAh，需自行確認）」大致相符，與 counter（2 級 = 58.9 mAh）相差約一倍——僅作推論。
+* **T220 充電到 80%（`--charge-log` 12-02 23:17→12-03 00:18，約 60 分鐘、52 筆，L15→L68）**：counter Δ 1561 mAh ÷ 電流積分 2010 mAh = **0.78**，平均約 2.0 A、0.87%/min。counter 仍只在電量跨級時更新（每級 29.46 mAh，100% = 2946 mAh，等於 `Last learned battery capacity` 2946），所以 counter Δ 以「級數 × 29.46」計。
+  * 容量三種數字：counter 2946 mAh；電流積分推得的 100% ≈ 2010 ÷ 0.53 ≈ **3790 mAh**；電源設定檔 Typical 5100 mAh。若電流積分準確，約為標稱的 74%；但電流是每分鐘一次的瞬時值（部分取樣數值停滯），僅作推論。
+  * 更早一次（12-02 22:17，L8→L10，約 20 分鐘）電流只有 190–430 mA，樣本太少，當時的粗估「差一倍」作廢，以這次 0.78 為準。
+  * **取樣單位陷阱**：T220 的 `current now` 是 µA，`dump_battery.sh` v1.9.18 以前只看絕對值 ≥ 100000 判斷，停充時的 7800 µA 會被誤記成 7800 mA；v1.9.19 起改用 `mSavedBatteryMaxCurrent`。上面這份 12-02 的 charge-log 全程電流 > 100 mA，不受影響。
 * **adb 本身的耗電**：M127F 拔電重置後 2 分鐘的報告中，`UID 2000 [AID shell]` 排第一（wifi 0.713 mAh），Wi‑Fi 送出 43.96 MB（平均 1.29 GB/h），就是無線 adb 傳輸 dump 的成本；剛重置後的統計前幾分鐘不乾淨。

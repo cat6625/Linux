@@ -2,8 +2,20 @@
 # -*- coding: utf-8 -*-
 """
 battery_extract.py - 從 dumpsys batterystats 擷取精華並遮蔽識別資訊，方便分享給 AI 分析
-版本：v2.3.3
-日期：2026-11-30
+版本：v2.3.4
+日期：2026-12-03
+
+【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
+  1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v2.3.4（2026-12-03）：
+- 新增第 8 節「Battery History 最小原始格式」：只含 offset／電量級距／charge=（不含旗標、wakelock、時間戳），
+  battery.py -f xxx_extract.txt 可直接讀到 history（統計起訖、每 1%、放電終點、容量對照），
+  不必再手動 grep raw 後 cat 合併。只保留第一行 RESET:TIME／TIME 的「類型」（用來判斷 history 是否被截斷），
+  時間戳在安全模式下遮蔽成 [TIMESTAMP]，所以精華檔沒有「拔電重置／插電停止」這類需要絕對時間的提示
+- 修正第 7 節：dump 在充電中擷取時，原本把充電後的電量當終點（沒有「起訖」、出現負的 mAh/h 視窗，
+  且「僅列最後 40 個視窗」會把放電段全部擠掉）；改為放電終點取 charge 最低點，只統計放電段並註明
+  （規則與 battery.py v1.3.3 相同：之後 charge 回升 ≥ 10 mAh 才視為充電段）
 
 v2.3.3：charge= 步進改由資料推算（M12 為 5 mAh、M14 約 4.5），不再寫死 4.5
 
@@ -39,8 +51,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = "v2.3.3"
-__date__ = "2026-11-30"
+__version__ = "v2.3.4"
+__date__ = "2026-12-03"
 
 STATS_HEADER = "Statistics since last charge:"
 STATS_END_MARKERS = ("Statistics since last unplugged:",)
@@ -345,6 +357,18 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
     if len(samples) < 2:
         return []
     out: list[str] = []
+    # 擷取時若正在充電：放電終點取 charge 最低點（第一次出現）；之後回升 ≥ 10 mAh 才視為充電段
+    min_i = min(range(len(samples)), key=lambda i: (samples[i][1], i))
+    rise = samples[-1][1] - samples[min_i][1]
+    tail_note = None
+    if min_i != len(samples) - 1 and rise >= 10:
+        tail_note = (
+            f"  ※ Battery History 在 L{samples[min_i][0]} 之後轉為充電（擷取時 L{samples[-1][0]}，charge 回升 {rise} mAh）："
+            f"以下只統計放電段（至 +{samples[min_i][2]:.2f} h），不含充電段。"
+        )
+        samples = samples[: min_i + 1]
+        if len(samples) < 2:
+            return [tail_note]
     (l0, c0, t0), (l1, c1, t1) = samples[0], samples[-1]
     dl, dc, dt = l0 - l1, c0 - c1, t1 - t0
     per1 = None
@@ -360,6 +384,8 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
                 f"  起訖：L{l0} {c0} mAh → L{l1} {c1} mAh｜下降 {dc} mAh / {dl}% / {dt:.2f} h｜平均 {dc / dt:.1f} mAh/h"
                 "（電量變化 < 5%，每 1% 與滿電容量受級距邊界影響，不換算）"
             )
+    if tail_note:
+        out.append(tail_note)
     from math import gcd as _gcd
     _g = 0
     for a_, b_ in zip(samples, samples[1:]):
@@ -397,6 +423,32 @@ def extract_charge_steps(text: str, max_rows: int = 40) -> list[str]:
         rows = rows[-max_rows:]
     return out + rows
 
+
+
+def extract_history_block(text: str) -> list[str]:
+    """Battery History 的最小原始格式：只留 offset／電量級距／charge=（固定事件數 1），
+    供 battery.py -f 直接讀取；不含旗標、wakelock 名稱、TIME／RESET:TIME 時間戳。"""
+    lines = text.splitlines()
+    idx = next((i for i, l in enumerate(lines) if re.match(r"^\s*Battery History", l)), None)
+    if idx is None:
+        return []
+    rows: list[str] = []
+    marker = None   # 第一行是 RESET:TIME（從統計起點起算）還是 TIME（最舊紀錄已被丟棄）；安全模式下時間戳會被遮蔽
+    for l in lines[idx + 1:]:
+        if marker is None:
+            mk = re.match(r"^\s*0 \(\d+\) (RESET:TIME|TIME):\s*(\S+)", l)
+            if mk:
+                marker = f"  0 (1) {mk.group(1)}: {re.sub(r'-\d{3}$', '', mk.group(2))}"   # 去掉尾端毫秒，遮蔽後只剩 [TIMESTAMP]
+                continue
+        m = HIST_LINE_RE.match(l)
+        if not m:
+            continue
+        ch = re.search(r"\bcharge=(\d+)", m.group(3))
+        if ch:
+            rows.append(f"  {m.group(1)} (1) {int(m.group(2)):03d} charge={ch.group(1)}")
+    if not rows:
+        return []
+    return [lines[idx].strip()] + ([marker] if marker else []) + rows
 
 
 def extract_wakelocks(
@@ -437,6 +489,7 @@ def build_report(text: str, source: str, mask: Masker, args: argparse.Namespace)
     wifi = extract_wifi(lines)
     wakeup, wakeup_omit = extract_wakeup_reasons(lines, args.top_wakeup)
     charge_steps = extract_charge_steps(text)
+    hist_block = extract_history_block(text)
 
     mode = (
         "安全分享模式（已隱藏 App 名稱並遮蔽部分識別資訊，仍須人工確認）"
@@ -469,6 +522,11 @@ def build_report(text: str, source: str, mask: Masker, args: argparse.Namespace)
 
     section("## 6. 喚醒原因 (All wakeup reasons)", wakeup, wakeup_omit, "  （查無喚醒原因）")
     section("## 7. 電量級距與 charge counter (Battery History)", charge_steps, 0, "  （查無 Battery History 的 charge= 取樣）")
+
+    section(
+        "## 8. Battery History 最小原始格式（只含 offset／電量級距／charge=；供 battery.py -f 直接讀取，不含旗標、wakelock；時間戳已遮蔽）",
+        hist_block, 0, "  （查無 Battery History 的 charge= 取樣）",
+    )
 
     out.append("")
     out.append("## 處理統計")

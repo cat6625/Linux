@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.18
-# 更新日期：2026-12-02
+# 版本資訊：v1.9.19
+# 更新日期：2026-12-03
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.9.19（2026-12-03）：
+#   - 修正 --charge-log 的 current now 單位判斷：原本只看「絕對值 ≥ 100000 就當 µA」，SM-T220 這類 µA 機型在停充或低電流時
+#     （例如 current now: 7800 = 7.8 mA）會被誤記成 7800 mA。改為優先用 dumpsys battery 的 mSavedBatteryMaxCurrent 判斷：
+#     ≥ 100000 視為 µA（T220 為 2739000；M127F 2249、M146B 3727 為 mA）；沒有該欄位才退回絕對值判斷
 # v1.9.18（2026-12-02）：
 #   - --charge-log 預設只取樣「目前插著充電器」的裝置（ac／usb／wireless 任一為 true）；沒插電的裝置會列出並略過
 #     （原本會抓所有連線裝置，M146B 放電中也被記了 20 分鐘）。可加第三個參數用關鍵字指定裝置（比對序號／IP／機型，不分大小寫），
@@ -103,8 +107,8 @@
 
 set -u
 
-SCRIPT_VERSION="v1.9.18"
-SCRIPT_DATE="2026-12-02"
+SCRIPT_VERSION="v1.9.19"
+SCRIPT_DATE="2026-12-03"
 OUT_DIR="${OUT_DIR:-reports}"
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
 AUTO_SCAN_DEFAULT_IPS="${AUTO_SCAN_DEFAULT_IPS:-1}"
@@ -667,7 +671,7 @@ batch_jobhist() {
 }
 
 # 【v1.9.17】讀一次 dumpsys battery，輸出一行 ACTION_BATTERY_CHANGED 格式的取樣；讀不到必要欄位回傳 1
-# current now 少數機型以 µA 回報（絕對值 ≥ 100000），換成 mA；缺值時記為 0
+# current now 少數機型以 µA 回報（以 mSavedBatteryMaxCurrent ≥ 100000 判斷，缺欄位時退回絕對值判斷），換成 mA；缺值時記為 0
 charge_log_sample() {
   local dev="$1"
   adb -s "$dev" shell dumpsys battery 2>/dev/null | tr -d '\r' | awk -v ts="$(date '+%m-%d %H:%M:%S.000')" '
@@ -680,10 +684,12 @@ charge_log_sample() {
     /^[[:space:]]*temperature:/       { te = $2 }
     /^[[:space:]]*current now:/       { cu = $3 }
     /^[[:space:]]*[Cc]harge counter:/ { if (cc == "") cc = $3 }
+    /mSavedBatteryMaxCurrent:/        { mx = $2 }
     END {
       if (lv == "" || st == "" || cc == "") exit 1
       if (cu == "") cu = 0
-      if (cu >= 100000 || cu <= -100000) cu = int(cu / 1000)
+      # 單位：mSavedBatteryMaxCurrent ≥ 100000 → µA；沒有該欄位才用 current now 的絕對值判斷
+      if ((mx != "" && mx + 0 >= 100000) || (mx == "" && (cu >= 100000 || cu <= -100000))) cu = int(cu / 1000)
       plug = (ac == "true" || usb == "true" || wl == "true") ? "true" : "false"
       printf "%s  Sending ACTION_BATTERY_CHANGED: level:%s, status:%s, ac:%s, usb:%s, wireless:%s, voltage:%s, temperature:%s, current_avg:%s, cc:%s, scale:100\n",
              ts, lv, st, plug, (usb == "true" ? "true" : "false"), (wl == "true" ? "true" : "false"), vo, te, cu, cc
