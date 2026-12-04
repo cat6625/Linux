@@ -1,13 +1,13 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.6｜更新日期：2026-12-04**
+**手冊版本：v1.1.7｜更新日期：2026-12-04**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
 | 檔案 | 版本 |
 | --- | --- |
 | `battery.py` | v1.3.6 |
-| `dump_battery.sh` | v1.9.21 |
+| `dump_battery.sh` | v1.9.22 |
 | `batch_battery.sh` | v1.1.3 |
 | `keep_battery.sh` | v1.0.1 |
 | `alias_lib.sh` | v1.0.0 |
@@ -22,6 +22,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.7（2026-12-04）**：`dump_battery.sh` v1.9.22：無線偵錯 port 改變後，adb 留下的舊 port offline 殘留項會自動清除（`adb disconnect`）並從 offline 提示移除；「多台裝置」選單補上 `r`（原本提示「按 r」卻不接受）；補充 `--alias-suggest` 只列出「有舊檔」的候選的說明。
 * **v1.1.6（2026-12-04）**：裝置 key 與別名。① 檔名裡的裝置代號改以**裝置序號**（`ro.serialno`）計算，Ubuntu（`192.168.1.113`）與 Termux（`127.0.0.1`）連同一台手機會得到同一個 key，充電檔可共用，同機型的兩台手機也不會再撞同一個 key（`dump_battery.sh` v1.9.21）；② 新增 `device_alias.txt`＋`alias_lib.sh`（舊 key = 新 key），`dump_battery.sh`／`batch_battery.sh` v1.1.3／`keep_battery.sh` v1.0.1／`verify_battery_pipeline.py` v1.3.0 都支援；③ 新增 `--list-keys`、`--alias-suggest`；④ 沒有裝置時在互動終端機顯示 `c／r／q` 選單，不再直接結束；⑤ 充電檔「取時間最新 N 份」改依時間戳排序；⑥ 新增「三之二、裝置 key 與舊檔處理」。
 * **v1.1.5（2026-12-04）**：路徑與安全整理。① 所有腳本改以**腳本所在資料夾**為基準（`dump_battery.sh` v1.9.20、`batch_battery.sh` v1.1.2），不再依賴執行時的目前目錄；② 歷史保留區由 `reports/處理/keep/` 改為 `reports/keep/`（避免中文路徑），新增 `keep_battery.sh` v1.0.0（整組搬移＋`INDEX.tsv` 登記）；③ `verify_battery_pipeline.py` v1.2.0：預設不寫檔（Termux `/tmp` 唯讀不再出錯）、新增 `--check-only`、保留區檢查、固定樣本清單、基準防呆；④ `dump_battery.sh` 呼叫 `jobhist.py` 補上 `--strict-mask`、自動掛載充電檔加入同名副本去重；⑤ `jobhist.py` v1.3.4（補日期、修正同毫秒配對）；⑥ 新增「零、環境安裝與路徑規則」；腳本一律寫 `batch_battery.sh`（舊寫法 `batch-battery.sh` 已全部改掉）。
 * **v1.1.4（2026-12-03）**：`battery_extract.py` 更新至 v2.3.4（精華檔新增第 8 節 history 最小原始格式，`battery.py -f xxx_extract.txt` 可直接讀到 history，不必再手動 grep／cat 合併；修正充電中擷取時第 7 節把充電後電量當終點的問題）；Q4 改寫；`dump_battery.sh` 更新至 v1.9.19（`--charge-log` 電流單位判斷修正）；第八節補上 SM-T220 的充電到 80% 與拔電實測。
@@ -135,6 +136,7 @@ bash dump_battery.sh --help
 
 ### 常用環境變數
 
+* **無線偵錯 port 改變的殘留項**：重開機或重新開關無線偵錯後 port 會變，adb 會留下舊 port 的 offline 項（例如 `192.168.1.140:37331` offline、新的 `192.168.1.140:44963` 在線）。腳本會把「IP 與某台在線裝置相同、port 不同」的 offline 項視為殘留，自動 `adb disconnect` 並顯示一次「已清除殘留舊 port」；該 IP 沒有任何在線連線的 offline 裝置才會保留。`r`（重連 offline）只對**port 沒變**的裝置有效（例如固定 5555）；port 已變請按 `c` 輸入新的 `IP:Port`。
 * **沒有任何已連線裝置時**：在互動終端機會顯示 `c`（掃描預設 IP／手動輸入，Termux 連本機請輸入 `127.0.0.1:PORT`）、`r`（重連 offline）、`q`（離開）選單，不再直接結束；非互動執行（cron、管線）仍以結束代碼 1 回報。
 * `--list-keys`：列出 `reports` 內各 key 的場數、充電檔數與別名轉換結果（不需連線裝置）。
 * `--alias-suggest [舊IP ...] [--write]`：見「三之二」。
@@ -245,6 +247,7 @@ python3 verify_battery_pipeline.py --check-only
 2. 執行 `./dump_battery.sh --alias-suggest`（預覽，不寫檔）：
    * 會顯示每台已連線裝置的**新 key**，並用「目前連線位址、`DEFAULT_IPS` 裡的每個 IP、`127.0.0.1`」算出可能的**舊 key**；有舊檔的才會列出建議行。
    * 舊檔來自已不在 `DEFAULT_IPS` 的 IP，可把舊 IP 當參數：`./dump_battery.sh --alias-suggest 192.168.1.50`。
+* `--alias-suggest` **只列出「目前 `reports` 內有舊檔」的候選**：沒有舊檔的舊 key 不會被寫進 `device_alias.txt`，所以檔案內容可能比預期少（這是正常的）。每個環境（Ubuntu、各手機的 Termux）各自有自己的 `reports/` 與 `device_alias.txt`；要跨環境共用充電檔，需要把檔案複製過去，並在該環境重新執行 `--alias-suggest --write`（只會補不存在的行）。
 3. 確認建議行正確後加 `--write`：`./dump_battery.sh --alias-suggest --write`（只會追加不存在的行，不會重複，也不會改既有行）。
 4. 執行 `python3 verify_battery_pipeline.py --check-only`：檢查別名格式、衝突、循環，以及是否缺 `alias_lib.sh`。
 5. 若有舊報告是在**沒有別名**時產生的（充電檔少掛了），用 `./batch_battery.sh` 重新產生 `reports/reports/` 的報告；`verify_battery_pipeline.py` 的基準若因此有差異，確認內容無誤後重存：`--save-baseline .verify_baseline`。

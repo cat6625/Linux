@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.21
+# 版本資訊：v1.9.22
 # 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.9.22（2026-12-04，無線偵錯 port 改變的殘留項）：
+#   - 無線偵錯重開或換 port 後，adb 會留下舊 port 的 offline 殘留項（例如 192.168.1.140:37331 已離線、新的 192.168.1.140:44963 在線）。
+#     refresh_online_devices 現在會把「IP 與某台在線裝置相同、port 不同」的 offline 項視為殘留，自動 adb disconnect 並從 offline 提示中移除，
+#     並顯示一次「已清除殘留舊 port」；真正掉線（該 IP 沒有在線連線）的 offline 裝置維持原樣
+#   - 修正：「偵測到多台正常連線裝置」選單原本提示「按 r 重連」卻不接受 r（只有 -i 選單有處理，輸入 r 會顯示無效選項）；
+#     現在有 offline 裝置時列出 r 選項並可用，輸入提示也補上 r
+#   - r 重連後若仍有 offline，提示「無線偵錯 port 改變時 r 一定失敗（重連的是舊 port），請按 c 輸入新的 IP:Port」
 # v1.9.21（2026-12-04，裝置 key 改用裝置序號＋別名檔＋無裝置選單）：
 #   - 裝置代號（檔名的 devNNNNNN）改以「裝置本身的序號」計算：依序讀 ro.serialno → ro.boot.serialno，過濾空值／unknown／占位字串；
 #     讀不到才退回用連線位址（並警告）。Ubuntu 用 192.168.1.113、Termux 用 127.0.0.1 連同一台手機，現在會得到同一個 key，
@@ -133,7 +140,7 @@ set -u
 # 以腳本所在資料夾為基準（不依賴執行時的目前目錄，換機器／換資料夾也不會找錯檔）
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-SCRIPT_VERSION="v1.9.21"
+SCRIPT_VERSION="v1.9.22"
 SCRIPT_DATE="2026-12-04"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/reports}"
 OUT_DIR="${OUT_DIR%/}"
@@ -633,32 +640,75 @@ prompt_manual_ip_connect() {
   fi
 }
 
+STALE_NOTICE=()
+
+# offline 項是否為「殘留的舊 port」：IP 與某台在線裝置相同、port 不同（無線偵錯重開／換 port 後 adb 會留著舊 port）
+is_stale_offline() {
+  local off="$1" d
+  [[ "$off" == *:* ]] || return 1
+  for d in ${DEVICES[@]+"${DEVICES[@]}"}; do
+    [[ "$d" == *:* ]] || continue
+    if [ "${d%%:*}" = "${off%%:*}" ] && [ "$d" != "$off" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+refresh_online_devices() {
+  local dev_out off
+  local raw_off=()
+  dev_out="$(adb devices 2>/dev/null)"
+  mapfile -t DEVICES < <(awk '$2 == "device" {print $1}' <<< "$dev_out")
+  mapfile -t raw_off < <(awk '$2 == "offline" {print $1}' <<< "$dev_out")
+  OFFLINE_DEVICES=()
+  for off in ${raw_off[@]+"${raw_off[@]}"}; do
+    if is_stale_offline "$off"; then
+      adb disconnect "$off" >/dev/null 2>&1 || true
+      STALE_NOTICE+=("$off")
+    else
+      OFFLINE_DEVICES+=("$off")
+    fi
+  done
+}
+
+# 印出（並清空）已清除的殘留舊 port 通知
+print_stale_notice() {
+  if [ ${#STALE_NOTICE[@]} -gt 0 ]; then
+    echo "🧹 已清除 ${#STALE_NOTICE[@]} 個殘留的舊 port 項目（同一個 IP 已有新的連線）：${STALE_NOTICE[*]}"
+    STALE_NOTICE=()
+  fi
+}
+
 recover_offline_devices() {
-  local offline_list=()
-  mapfile -t offline_list < <(adb devices | awk '$2 == "offline" {print $1}')
+  local offline_list=() dev
+  refresh_online_devices
+  print_stale_notice
+  offline_list=(${OFFLINE_DEVICES[@]+"${OFFLINE_DEVICES[@]}"})
 
   if [ ${#offline_list[@]} -eq 0 ]; then
-    echo "ℹ️  目前清單中沒有 offline 裝置（若裝置剛重開無線偵錯，請按 c 掃描預設 IP）。"
+    echo "ℹ️  目前清單中沒有 offline 裝置（若裝置剛重開無線偵錯，請按 c 掃描預設 IP 或輸入新的 IP:Port）。"
     return 0
   fi
 
   echo "⚠️  偵測到 ${#offline_list[@]} 台裝置處於 offline 狀態，開始嘗試重連..."
-  local dev
   for dev in "${offline_list[@]}"; do
     echo "------------------------------------------"
     echo "處理 offline 裝置：$dev"
     connect_by_ip "$dev" 0
   done
+  refresh_online_devices
+  print_stale_notice
+  if [ ${#OFFLINE_DEVICES[@]} -gt 0 ]; then
+    echo "ℹ️  仍為 offline：${OFFLINE_DEVICES[*]}"
+    echo "    若是無線偵錯的 port 改變（重開機或重新開關無線偵錯後 port 會變），r 重連的是舊 port，一定會失敗；請按 c 輸入新的 IP:Port。"
+  fi
   echo ""
-}
-
-refresh_online_devices() {
-  mapfile -t DEVICES < <(adb devices | awk '$2 == "device" {print $1}')
-  mapfile -t OFFLINE_DEVICES < <(adb devices | awk '$2 == "offline" {print $1}')
 }
 
 print_device_table() {
   local i model
+  print_stale_notice
   printf "  %-4s %-22s %-24s\n" "編號" "ADB 位址/序號" "裝置型號"
   echo "  --------------------------------------------------------"
   for i in "${!DEVICES[@]}"; do
@@ -1688,10 +1738,13 @@ else
     print_device_table
     echo "  a) 全部抓取 (共 ${#DEVICES[@]} 台裝置)"
     echo "  c) 掃描預設 IP (${DEFAULT_IPS}) 或手動輸入 IP/IP:Port 連線"
+    if [ ${#OFFLINE_DEVICES[@]} -gt 0 ]; then
+      echo "  r) 重新掃描並嘗試重連 offline 裝置"
+    fi
     echo "  q) 離開程式"
 
     while true; do
-      read -rp "請輸入編號 (1-${#DEVICES[@]})、a、c 或 q: " CHOICE
+      read -rp "請輸入編號 (1-${#DEVICES[@]})、a、c、r 或 q: " CHOICE
       [[ -z "$CHOICE" ]] && continue
       break
     done
@@ -1701,6 +1754,13 @@ else
       exit 0
     elif [[ "$CHOICE" == "c" || "$CHOICE" == "C" ]]; then
       prompt_manual_ip_connect
+      refresh_online_devices
+      if [ ${#DEVICES[@]} -eq 0 ]; then
+        no_device_menu || { echo "已離開。"; exit 0; }
+      fi
+      continue
+    elif [[ "$CHOICE" == "r" || "$CHOICE" == "R" ]]; then
+      recover_offline_devices
       refresh_online_devices
       if [ ${#DEVICES[@]} -eq 0 ]; then
         no_device_menu || { echo "已離開。"; exit 0; }
