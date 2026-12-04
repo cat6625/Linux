@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 腳本名稱：batch-battery.sh（離線批次重跑 battery.py）
-# 版本資訊：v1.1.1
-# 更新日期：2026-12-01
+# 腳本名稱：batch_battery.sh（離線批次重跑 battery.py）
+# 版本資訊：v1.1.2
+# 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.1.2（2026-12-04，依「路徑與安全」檢查修正）：
+#   - 路徑改以「腳本所在資料夾」為基準（SCRIPT_DIR）：BASE_DIR 預設 ${SCRIPT_DIR}/reports、SCRIPT_PATH 預設 ${SCRIPT_DIR}/battery.py，
+#     不再依賴執行時的目前目錄；BASE_DIR／SCRIPT_PATH 仍可用環境變數覆蓋（相對路徑則以目前目錄解讀）
+#   - 歷史保留區改為 reports/keep（原 reports/處理/keep，中文路徑在 Termux／zip／git 容易出問題）；偵測到舊資料夾時提示改名
+#   - 同名副本規則：同名檔案優先採用 keep/ 內那份，其餘略過；內容不同（cmp）時額外警告，不再無聲略過
+#   - find 的 -path／-name 加入萬用字元跳脫（路徑或機型名稱含 [ ] * ? 時不會誤判）
+#   - 腳本名稱統一為 batch_battery.sh（舊寫法 batch-battery.sh 已全部改掉）
 # v1.1.1（2026-12-01，檢查 v1.1.0 後修正）：
 #   - 結束代碼修正：原本「環境錯誤 = 2」「找不到 raw = 1」會和「失敗 2 場／1 場」撞號。
 #     現在 0 = 全部成功；1~125 = 失敗場數；250 = 環境錯誤；251 = 找不到任何 *_raw.txt
@@ -26,12 +33,12 @@
 #   - 預設 BASE_DIR 改為 reports（含 reports/處理/keep 等子目錄），輸出到 reports/reports
 #
 # 用法（請在最外層專案目錄執行）：
-#   ./batch-battery.sh
-#   BASE_DIR="reports/處理/keep" ./batch-battery.sh     # 只重跑歷史保留區（輸出在 reports/處理/keep/reports）
+#   ./batch_battery.sh                                  # 在哪個目錄執行都可以（以腳本所在資料夾為基準）
+#   BASE_DIR="<腳本資料夾>/reports/keep" ./batch_battery.sh   # 只重跑歷史保留區（輸出在 reports/keep/reports）
 #
 # 環境變數（可選）：
-#   BASE_DIR="reports"             # 搜尋根目錄（預設 reports）
-#   SCRIPT_PATH="./battery.py"
+#   BASE_DIR="<腳本資料夾>/reports"   # 搜尋根目錄（預設在腳本所在資料夾下的 reports）
+#   SCRIPT_PATH="<腳本資料夾>/battery.py"
 #   SEARCH_DEPTH=6                 # find -maxdepth
 #   CHARGE_FILE_MAX=10             # 每場最多掛載幾份 --charge-file（取時間最新者；0 = 不限）
 #
@@ -40,16 +47,17 @@
 
 set -u
 
-SCRIPT_VERSION="v1.1.1"
-SCRIPT_DATE="2026-12-01"
+SCRIPT_VERSION="v1.1.2"
+SCRIPT_DATE="2026-12-04"
 
 if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
   echo "❌ 需要 bash 4 以上（mapfile）；目前 ${BASH_VERSION:-未知}。"
   exit 250
 fi
 
-SCRIPT_PATH="${SCRIPT_PATH:-./battery.py}"
-BASE_DIR="${BASE_DIR:-reports}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPT_PATH="${SCRIPT_PATH:-${SCRIPT_DIR}/battery.py}"
+BASE_DIR="${BASE_DIR:-${SCRIPT_DIR}/reports}"
 BASE_DIR="${BASE_DIR%/}"
 OUT_DIR="${BASE_DIR}/reports"
 SEARCH_DEPTH="${SEARCH_DEPTH:-6}"
@@ -68,14 +76,17 @@ fi
 
 # 1. 環境檢查
 if [ ! -f "$SCRIPT_PATH" ]; then
-  echo "❌ 錯誤：找不到 $SCRIPT_PATH，請確認目前位於最外層專案目錄。"
+  echo "❌ 錯誤：找不到 $SCRIPT_PATH（預期與 batch_battery.sh 放在同一資料夾；也可用 SCRIPT_PATH 指定）。"
   exit 250
 fi
 if [ ! -d "$BASE_DIR" ]; then
   echo "❌ 錯誤：找不到資料夾 $BASE_DIR。"
   exit 250
 fi
-echo "batch-battery.sh ${SCRIPT_VERSION}（${SCRIPT_DATE}）｜BASE_DIR=${BASE_DIR}"
+echo "batch_battery.sh ${SCRIPT_VERSION}（${SCRIPT_DATE}）｜BASE_DIR=${BASE_DIR}"
+if [ -d "${BASE_DIR}/處理/keep" ]; then
+  echo "⚠️ 發現舊的保留區 ${BASE_DIR}/處理/keep，建議改名：mv \"${BASE_DIR}/處理/keep\" \"${BASE_DIR}/keep\"（或用 keep_battery.sh 整組搬）。"
+fi
 mkdir -p "$OUT_DIR" || { echo "❌ 無法建立輸出資料夾：$OUT_DIR"; exit 250; }
 
 # battery.py 版本防呆：--help 沒有 --charge-file 就不掛載
@@ -92,10 +103,26 @@ has_charge_records() {
   grep -Eq 'status:[[:space:]]*2([^0-9]|$)' "$1" 2>/dev/null
 }
 
-# 依檔名（含時間戳）排序的 find；排除輸出資料夾
+# 萬用字元跳脫（find 的 -path／-name 會把 [ ] * ? 當萬用字元）
+glob_escape() {
+  printf '%s' "$1" | sed 's/[][*?\\]/\\&/g'
+}
+OUT_PAT="$(glob_escape "$OUT_DIR")"
+
+# 依檔名（含時間戳）排序的 find；排除輸出資料夾。
+# 同名檔案排在一起，且 keep/ 內的排在前面，後面「只收第一份」就會優先採用保留區那份
 find_sorted() {
-  find "$BASE_DIR" -maxdepth "$SEARCH_DEPTH" -path "$OUT_DIR" -prune -o -type f -name "$1" -print 2>/dev/null \
-    | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-
+  # $1 是 find 的 -name 樣式（要比對字面檔名時，呼叫端先用 glob_escape 處理）
+  find "$BASE_DIR" -maxdepth "$SEARCH_DEPTH" -path "$OUT_PAT" -prune -o -type f -name "$1" -print 2>/dev/null \
+    | awk -F/ -v base="${BASE_DIR}/" '{ rel = substr($0, length(base) + 1); print $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
+    | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3 | cut -f3-
+}
+
+# 同名副本處理：已收過同名檔就略過；內容不同時警告（呼叫端傳入：新檔、已收的那份）
+warn_if_differs() {
+  if ! cmp -s "$1" "$2" 2>/dev/null; then
+    echo "⚠️ 同名但內容不同：採用 $2，略過 $1（請確認哪份才是正確的，避免移錯／改過）"
+  fi
 }
 
 # 2. 預先建立「含充電紀錄」的 battery 檔索引（key 與路徑平行陣列），避免每場重複掃描
@@ -105,9 +132,15 @@ CB_SEEN=$'\n'
 while IFS= read -r f; do
   [ -n "$f" ] && [ -s "$f" ] || continue
   b="${f##*/}"
-  # 同名副本（例如 reports/ 與 reports/處理/keep/ 各有一份）只收第一份
-  case "$CB_SEEN" in *$'\n'"$b"$'\n'*) continue ;; esac
-  CB_SEEN+="$b"$'\n'
+  # 同名副本（例如 reports/ 與 reports/keep/ 各有一份）只收第一份（keep/ 優先）
+  case "$CB_SEEN" in
+    *$'\n'"$b"$'\t'*)
+      _tmp="${CB_SEEN#*$'\n'"$b"$'\t'}"
+      warn_if_differs "$f" "${_tmp%%$'\n'*}"
+      continue
+      ;;
+  esac
+  CB_SEEN+="$b"$'\t'"$f"$'\n'
   b="${b%_battery.txt}"
   [[ "$b" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
   has_charge_records "$f" || continue
@@ -130,12 +163,14 @@ for raw in "${RAW_FILES[@]}"; do
   prefix="${raw%_raw.txt}"
   base="${prefix##*/}"
   case "$RAW_SEEN" in
-    *$'\n'"$base"$'\n'*)
+    *$'\n'"$base"$'\t'*)
+      _tmp="${RAW_SEEN#*$'\n'"$base"$'\t'}"
       echo "⏭ 略過同名副本：$raw"
+      warn_if_differs "$raw" "${_tmp%%$'\n'*}"
       continue
       ;;
   esac
-  RAW_SEEN+="$base"$'\n'
+  RAW_SEEN+="$base"$'\t'"$raw"$'\n'
   total=$((total + 1))
 
   # key = ${SAFE_MODEL}_${SAFE_ID}；檔名不符命名規則時只用本場檔案，不跨場配對
@@ -150,10 +185,10 @@ for raw in "${RAW_FILES[@]}"; do
   own_bat="${prefix}_battery.txt"
   own_props="${prefix}_props.txt"
   if [ ! -s "$own_bat" ]; then
-    own_bat="$(find_sorted "${base}_battery.txt" | head -n 1)"
+    own_bat="$(find_sorted "$(glob_escape "${base}_battery.txt")" | head -n 1)"
   fi
   if [ ! -s "$own_props" ]; then
-    own_props="$(find_sorted "${base}_props.txt" | head -n 1)"
+    own_props="$(find_sorted "$(glob_escape "${base}_props.txt")" | head -n 1)"
   fi
   [ -n "$own_bat" ] && [ -s "$own_bat" ] && args+=(--battery-file "$own_bat")
   [ -n "$own_props" ] && [ -s "$own_props" ] && args+=(--props "$own_props")

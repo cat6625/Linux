@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.19
-# 更新日期：2026-12-03
+# 版本資訊：v1.9.20
+# 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.9.20（2026-12-04，依「路徑與安全」檢查修正）：
+#   - 路徑改以「腳本所在資料夾」為基準（SCRIPT_DIR）：OUT_DIR 預設 ${SCRIPT_DIR}/reports，battery.py／jobhist.py／battery_extract.py／
+#     device_notes.txt 也都從腳本資料夾找，不再依賴執行時的目前目錄（原本在別的目錄執行會找不到 battery.py 而「靜默略過」分析）。
+#     OUT_DIR、DEVICE_NOTES、BATTERY_PY、JOBHIST_PY、EXTRACT_PY 仍可用環境變數覆蓋
+#   - 找不到 battery.py／battery_extract.py／jobhist.py 時明確提示，不再靜默略過
+#   - jobhist.py 呼叫（完整抓取與 -j）補上 --strict-mask，與手冊 Q3「預設遮蔽信箱」一致
+#   - 自動搜尋 --charge-file 加入「同名副本去重」：reports/ 與 reports/keep/ 有同一份時只掛載一份（優先 keep/），
+#     也排除與本場同名的副本；與 batch_battery.sh、verify_battery_pipeline.py 規則一致
+#   - DEFAULT_IPS 說明改為「以程式內預設值為準」（原檔頭與 --help 寫 .167、程式是 .140）；說明裡的腳本名統一為 batch_battery.sh；
+#     修正 Jobscheduler 區塊縮排
 # v1.9.19（2026-12-03）：
 #   - 修正 --charge-log 的 current now 單位判斷：原本只看「絕對值 ≥ 100000 就當 µA」，SM-T220 這類 µA 機型在停充或低電流時
 #     （例如 current now: 7800 = 7.8 mA）會被誤記成 7800 mA。改為優先用 dumpsys battery 的 mSavedBatteryMaxCurrent 判斷：
@@ -19,7 +29,7 @@
 #   - 新增 --charge-log [取樣間隔秒=60] [持續分鐘=15]：充電中每隔 N 秒讀一次 dumpsys battery（level／status／current now／
 #     voltage／temperature／charge counter），寫成 ${SAFE_MODEL}_${SAFE_ID}_${TS}_battery.txt，每行比照
 #     BattActionChangedLogBuffer 的 ACTION_BATTERY_CHANGED 格式。給沒有該緩衝區的機型（如 SM-M127F / Android 13）補上電流樣本：
-#     檔名與內容都符合自動掛載規則（含 status:2），battery.py --charge-file 與本腳本、batch-battery.sh 的自動搜尋可直接使用
+#     檔名與內容都符合自動掛載規則（含 status:2），battery.py --charge-file 與本腳本、batch_battery.sh 的自動搜尋可直接使用
 #   - 注意：該檔的 current_avg 欄位實為 current now 瞬時值，不是裝置回報的平均電流；ac 欄位 = 任一充電來源
 # v1.9.16：
 #   - 充電檔自動搜尋改為「遞迴」：依 ${SAFE_MODEL}_${SAFE_ID} 在 OUT_DIR 下 -maxdepth 6 找同裝置其他 *_battery.txt（排除本場自己），
@@ -95,22 +105,30 @@
 #        ./dump_battery.sh -h | --help
 #
 # 環境變數（可選）：
-#   DEFAULT_IPS="192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167"  # 常用裝置固定 IP（按 c 時可直接選或一鍵全掃）
+#   DEFAULT_IPS="ip1 ip2 ..."                  # 常用裝置固定 IP（空白分隔；預設值以程式內 DEFAULT_IPS 為準）
 #   SCAN_RANGES="5555 30000-49999"             # 裝置重連時掃描的 port 範圍
 #   SCAN_TIMEOUT=0.15                          # 單一 port 連線逾時秒數
 #   SCAN_WORKERS=200                           # Python 併發掃描執行緒數
 #   SKIP_PORT_SCAN=0                           # 設為 1 可跳過掃描（僅嘗試原 port）
-#   OUT_DIR="reports"                          # 報告輸出資料夾
+#   OUT_DIR="<腳本資料夾>/reports"             # 報告輸出資料夾（預設在腳本所在資料夾下）
+#   BATTERY_PY / JOBHIST_PY / EXTRACT_PY        # 分析腳本路徑（預設在腳本所在資料夾）
 #   CHARGE_SEARCH_DEPTH=6                      # 自動搜尋同裝置充電檔的遞迴深度（find -maxdepth）
 #   CHARGE_FILE_MAX=10                         # 自動掛載的 --charge-file 上限（取時間最新者；0 = 不限）
 # ==============================================================================
 
 set -u
 
-SCRIPT_VERSION="v1.9.19"
-SCRIPT_DATE="2026-12-03"
-OUT_DIR="${OUT_DIR:-reports}"
-DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167}"
+# 以腳本所在資料夾為基準（不依賴執行時的目前目錄，換機器／換資料夾也不會找錯檔）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+SCRIPT_VERSION="v1.9.20"
+SCRIPT_DATE="2026-12-04"
+OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/reports}"
+OUT_DIR="${OUT_DIR%/}"
+BATTERY_PY="${BATTERY_PY:-${SCRIPT_DIR}/battery.py}"
+JOBHIST_PY="${JOBHIST_PY:-${SCRIPT_DIR}/jobhist.py}"
+EXTRACT_PY="${EXTRACT_PY:-${SCRIPT_DIR}/battery_extract.py}"
+DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.140}"
 AUTO_SCAN_DEFAULT_IPS="${AUTO_SCAN_DEFAULT_IPS:-1}"
 FIXED_PORT="${FIXED_PORT:-5555}"   # 優先嘗試的固定 port；設為空字串可停用
 FORCE_SCAN="${FORCE_SCAN:-0}"      # 1 = IP 無回應時仍強制掃描
@@ -171,7 +189,7 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   <關鍵字>            批次抓取符合 IP 或 Port 關鍵字的裝置
 
 環境變數（可選）：
-  DEFAULT_IPS="192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.167"
+  DEFAULT_IPS="${DEFAULT_IPS}"   # 目前生效值
   AUTO_SCAN_DEFAULT_IPS=1   # 執行 all / a 時自動掃描 DEFAULT_IPS（設為 0 可停用）
   SCAN_RANGES="5555 30000-49999"
   SCAN_TIMEOUT=0.12
@@ -179,7 +197,7 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   SKIP_PORT_SCAN=0
   FIXED_PORT=5555           # 先試固定 port，成功就不掃描
   FORCE_SCAN=0              # 1 = IP 無回應時仍強制掃描
-  OUT_DIR="reports"
+  OUT_DIR="${OUT_DIR}"   # 目前生效值（預設在腳本所在資料夾下的 reports）
   CHARGE_SEARCH_DEPTH=6     # 自動搜尋同裝置充電檔的遞迴深度
   CHARGE_FILE_MAX=10        # 自動掛載 --charge-file 上限（0 = 不限）
 
@@ -194,6 +212,14 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   $0 --charge-log 60 20          每 60 秒取樣一次、共 20 分鐘（只取樣插著充電器的裝置）
   $0 --charge-log 60 20 M127F    只取樣機型含 M127F 的裝置
 EOF
+}
+
+require_script() {
+  if [ ! -f "$1" ]; then
+    echo "❌ 錯誤：找不到 $1（預期與 dump_battery.sh 放在同一資料夾；也可用環境變數 BATTERY_PY／JOBHIST_PY／EXTRACT_PY 指定）。"
+    return 1
+  fi
+  return 0
 }
 
 require_python() {
@@ -235,7 +261,7 @@ anon_id() {
 
 # 讀取 device_notes.txt：每行「機型或IP|說明」，回傳第一個符合者
 device_note_for() {
-  local f="${DEVICE_NOTES:-device_notes.txt}" line key note
+  local f="${DEVICE_NOTES:-${SCRIPT_DIR}/device_notes.txt}" line key note
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|\#*) continue ;; esac
@@ -588,6 +614,7 @@ prepare_batch_devices() {
 
 batch_quick_report() {
   require_python || exit 1
+  require_script "$BATTERY_PY" || exit 1
   prepare_batch_devices || exit 1
   local ts model safe_model safe_id out_file dev
   ts=$(date +%Y%m%d_%H%M%S)
@@ -615,7 +642,7 @@ batch_quick_report() {
 
     write_props_file "$dev" "$props_tmp" "$model"
 
-    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" battery.py \
+    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" "$BATTERY_PY" \
       --merge-wl --hide-wm --strict-mask \
       --props "$props_tmp" > "$out_file"; then
       echo "✅ 已產生：$out_file"
@@ -647,6 +674,7 @@ batch_wake_history() {
 
 batch_jobhist() {
   require_python || exit 1
+  require_script "$JOBHIST_PY" || exit 1
   prepare_batch_devices || exit 1
   local ts model safe_model safe_id out_file dev
   ts=$(date +%Y%m%d_%H%M%S)
@@ -660,7 +688,7 @@ batch_jobhist() {
 
     echo "=========================================="
     echo "📱 裝置：[$model] ($dev)"
-    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" jobhist.py --min 10 --top 10 > "$out_file"; then
+    if ANDROID_SERIAL="$dev" "$PYTHON_BIN" "$JOBHIST_PY" --min 10 --top 10 --strict-mask > "$out_file"; then
       cat "$out_file"
       echo "✅ 已存檔：$out_file"
     else
@@ -782,7 +810,7 @@ batch_charge_log() {
       echo "   ⚠️ 充電中取樣少於 5 筆，battery.py 的「充電段實測」不會採用（需 ≥5 筆、間隔 ≤10 分鐘、電量上升 ≥5%）。"
     fi
   done
-  echo "之後用 battery.py --charge-file <上述檔案>，或把檔案留在 ${OUT_DIR} 下讓 dump_battery.sh／batch-battery.sh 自動掛載。"
+  echo "之後用 battery.py --charge-file <上述檔案>，或把檔案留在 ${OUT_DIR} 下讓 dump_battery.sh／batch_battery.sh 自動掛載。"
 }
 
 confirm_action() {
@@ -1141,8 +1169,8 @@ battery_supports_charge_file() {
   if [ -z "$BATTERY_CHARGE_SUPPORT" ]; then
     local help_text=""
     BATTERY_CHARGE_SUPPORT=0
-    if [ -n "$PYTHON_BIN" ] && [ -f "battery.py" ]; then
-      help_text=$("$PYTHON_BIN" battery.py --help 2>/dev/null) || help_text=""
+    if [ -n "$PYTHON_BIN" ] && [ -f "$BATTERY_PY" ]; then
+      help_text=$("$PYTHON_BIN" "$BATTERY_PY" --help 2>/dev/null) || help_text=""
       if grep -q -- '--charge-file' <<< "$help_text"; then
         BATTERY_CHARGE_SUPPORT=1
       fi
@@ -1161,7 +1189,8 @@ has_charge_records() {
 #   來源 1：手動 --charge-file（不過濾內容）
 #   來源 2：OUT_DIR 遞迴（-maxdepth CHARGE_SEARCH_DEPTH）下同裝置的其他 *_battery.txt，且內容含 status: 2
 collect_charge_files() {
-  local key="${1}_${2}" own="${3:-}" f m base skip
+  local key="${1}_${2}" own="${3:-}" f m base skip b seen=$'\n'
+  local own_base="${own##*/}"
   local -a auto=()
   CHARGE_FILES_FOUND=()
 
@@ -1173,27 +1202,33 @@ collect_charge_files() {
   fi
 
   if [ -d "$OUT_DIR" ]; then
-    # 以檔名（含時間戳）排序，確保「最新」是依時間而不是依子資料夾名稱
+    # 以檔名（含時間戳）排序，確保「最新」是依時間而不是依子資料夾名稱；
+    # 同名副本（reports/ 與 reports/keep/ 各一份）排在一起且 keep/ 優先，下面只收第一份
     while IFS= read -r f; do
       [ -n "$f" ] && [ -s "$f" ] || continue
       if [ -n "$own" ] && [ "$f" -ef "$own" ]; then
         continue
       fi
-      base="${f##*/}"
-      base="${base%_battery.txt}"
+      b="${f##*/}"
+      # 與本場同名的副本（例如本場檔案已被複製到 keep/）不可再當成「其他場次」
+      [ -n "$own_base" ] && [ "$b" = "$own_base" ] && continue
+      base="${b%_battery.txt}"
       # 檔名需為 ${SAFE_MODEL}_${SAFE_ID}_YYYYMMDD_HHMMSS，避免機型名稱互為前綴時誤配
       [[ "$base" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
       [ "${BASH_REMATCH[1]}" = "$key" ] || continue
       has_charge_records "$f" || continue
+      case "$seen" in *$'\n'"$b"$'\n'*) continue ;; esac
       skip=0
       if [ ${#MANUAL_CHARGE_FILES[@]} -gt 0 ]; then
         for m in "${MANUAL_CHARGE_FILES[@]}"; do
-          if [ "$f" -ef "$m" ]; then skip=1; break; fi
+          if [ "$f" -ef "$m" ] || [ "$b" = "${m##*/}" ]; then skip=1; break; fi
         done
       fi
+      seen+="$b"$'\n'
       [ "$skip" = "0" ] && auto+=("$f")
     done < <(find "$OUT_DIR" -maxdepth "$CHARGE_SEARCH_DEPTH" -type f -name "${key}_*_battery.txt" 2>/dev/null \
-              | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-)
+              | awk -F/ -v base="${OUT_DIR}/" '{ rel = substr($0, length(base) + 1); print $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
+              | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3 | cut -f3-)
   fi
 
   if [ ${#auto[@]} -gt 0 ]; then
@@ -1256,40 +1291,43 @@ dump_device() {
   fi
   { echo "serial=$SERIAL"; echo "model=$MODEL"; echo "batterystats_start=$T0"; echo "batterystats_end=$(date '+%Y-%m-%d %H:%M:%S')"; } > "${PREFIX}_meta.txt"
   CREATED_FILES+=("${PREFIX}_meta.txt")
-  
-  
-  # Jobscheduler 分析：直接透過管線傳送，不建立原始暫存檔
-local JOBHIST_FILE="${PREFIX}_jobhist.txt"
 
-echo "📊 分析 Jobscheduler..."
+  # Jobscheduler 分析：直接透過管線傳送，不建立原始暫存檔（--strict-mask 與 battery.py 一致）
+  local JOBHIST_FILE="${PREFIX}_jobhist.txt"
 
-if adb -s "$SERIAL" shell dumpsys jobscheduler 2>/dev/null |
-    tr -d '\r' |
-    "$PYTHON_BIN" jobhist.py - --min 10 --top 15 \
+  echo "📊 分析 Jobscheduler..."
+  if [ -z "$PYTHON_BIN" ] || [ ! -f "$JOBHIST_PY" ]; then
+    echo "⚠️ 找不到 python 或 ${JOBHIST_PY}，略過 Jobscheduler 分析。"
+  elif adb -s "$SERIAL" shell dumpsys jobscheduler 2>/dev/null |
+      tr -d '\r' |
+      "$PYTHON_BIN" "$JOBHIST_PY" - --min 10 --top 15 --strict-mask \
         > "$JOBHIST_FILE"; then
-
     if [ -s "$JOBHIST_FILE" ]; then
-        CREATED_FILES+=("$JOBHIST_FILE")
-        echo "✅ Jobscheduler 分析完成：$JOBHIST_FILE"
+      CREATED_FILES+=("$JOBHIST_FILE")
+      echo "✅ Jobscheduler 分析完成：$JOBHIST_FILE"
     else
-        rm -f "$JOBHIST_FILE"
-        echo "⚠️ Jobscheduler 分析沒有產生報告"
+      rm -f "$JOBHIST_FILE"
+      echo "⚠️ Jobscheduler 分析沒有產生報告"
     fi
-else
+  else
     rm -f "$JOBHIST_FILE"
     echo "⚠️ Jobscheduler 分析失敗"
-fi 
+  fi
 
   echo "正在產生精華檔與分析報告..."
-  if [ -n "$PYTHON_BIN" ] && [ -f "battery_extract.py" ]; then
-    if "$PYTHON_BIN" battery_extract.py "${PREFIX}_raw.txt" -o "${PREFIX}_extract.txt" && [ -s "${PREFIX}_extract.txt" ]; then
+  if [ -n "$PYTHON_BIN" ] && [ -f "$EXTRACT_PY" ]; then
+    if "$PYTHON_BIN" "$EXTRACT_PY" "${PREFIX}_raw.txt" -o "${PREFIX}_extract.txt" && [ -s "${PREFIX}_extract.txt" ]; then
       CREATED_FILES+=("${PREFIX}_extract.txt")
     else
       rm -f "${PREFIX}_extract.txt"
     fi
+  else
+    echo "⚠️ 找不到 python 或 ${EXTRACT_PY}，略過精華檔。"
   fi
 
-  if [ -n "$PYTHON_BIN" ] && [ -f "battery.py" ]; then
+  if [ -z "$PYTHON_BIN" ] || [ ! -f "$BATTERY_PY" ]; then
+    echo "⚠️ 找不到 python 或 ${BATTERY_PY}，略過分析報告（raw 已保留）。"
+  else
     local report_args=(
       -f "${PREFIX}_raw.txt"
       -n 20
@@ -1319,7 +1357,7 @@ fi
       echo "⚠️ 本場沒有 _battery.txt，battery.py 不會使用 --charge-file，略過。"
     fi
 
-    if "$PYTHON_BIN" battery.py "${report_args[@]}" > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
+    if "$PYTHON_BIN" "$BATTERY_PY" "${report_args[@]}" > "${PREFIX}_report.txt" && [ -s "${PREFIX}_report.txt" ]; then
       CREATED_FILES+=("${PREFIX}_report.txt")
     else
       echo "⚠️ battery.py 分析失敗，未保留 report 檔。"

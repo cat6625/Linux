@@ -2,14 +2,27 @@
 # -*- coding: utf-8 -*-
 """
 jobhist.py - 從 dumpsys jobscheduler 算出每個 job 的實際執行時間，並列出配額（quota）裡的長 session
-版本：v1.3.3 (Quota 旗標由「590–620 秒」放寬為「≥590 秒」，超過 10 分鐘的 session 也會標示（M12 實測出現 14.0 分鐘）)
-版本：v1.3.2 (套件彙總依 REG／EJ 分列；Quota 標題改認真機格式 Timer<REG>{<0>pkg} / Timer<EJ>{<0>pkg}——原 regex 只認 Timer{<0>pkg}，導致 Saved sessions 永遠 0 筆；新增 REG/EJ 標示、「多久前結束」、套件彙總；QuotaController 標題允許縮排——真機為縮排 2 格，原本找不到而退回解析全檔；版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因)
-版本：v1.3.1 (原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告)
-版本：v1.3.0 (adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選)
-版本：v1.2.1 (新增 adb 讀取 timeout=60 與逾時處理，支援無參數直接透過 adb 讀取)
-版本：v1.2.0 (新增精準信箱遮蔽與 --strict-mask，支援無參數直接透過 adb 讀取)
-版本：v1.1.0 (支援無參數直接透過 adb 讀取與 ANDROID_SERIAL)
-版本：v1.0.0 初版
+版本：v1.3.4
+日期：2026-12-04
+
+【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
+  1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
+
+v1.3.4（2026-12-04）：
+- 補上檔頭「日期」並改成與其他腳本相同的變更紀錄格式（原本只有多行「版本：」，一致性檢查無法比對日期）
+- 修正同一毫秒的 START／STOP 配對：排序時同一時間點 START 排在 STOP 前面（原本會依檔案列印順序，STOP 先出現，
+  造成該 job 被誤判為「未結束」）
+- 補充 --strict-mask 說明（dump_battery.sh 現在呼叫 jobhist.py 時一律帶入）
+v1.3.3（2026-11-30）：Quota 旗標由「590–620 秒」放寬為「≥590 秒」，超過 10 分鐘的 session 也會標示（M12 實測出現 14.0 分鐘）
+v1.3.2：套件彙總依 REG／EJ 分列；Quota 標題改認真機格式 Timer<REG>{<0>pkg} / Timer<EJ>{<0>pkg}——原 regex 只認 Timer{<0>pkg}，
+  導致 Saved sessions 永遠 0 筆；新增 REG/EJ 標示、「多久前結束」、套件彙總；QuotaController 標題允許縮排——真機為縮排 2 格，
+  原本找不到而退回解析全檔；版本字串與文件頭一致；標題同時顯示篩選前總筆數；Quota 解析不到任何 session 時提示原因
+v1.3.1：原始 Jobscheduler 資料只經過管線，不建立 _js.txt，只留下 _jobhist.txt 分析報告
+v1.3.0：adb 讀取明確使用 UTF-8；事件依時間排序後再配對 START/STOP；Quota 只解析最後一個 QuotaController 區段；新增停止原因統計；標題標示 --min 篩選
+v1.2.1：新增 adb 讀取 timeout=60 與逾時處理，支援無參數直接透過 adb 讀取
+v1.2.0：新增精準信箱遮蔽與 --strict-mask，支援無參數直接透過 adb 讀取
+v1.1.0：支援無參數直接透過 adb 讀取與 ANDROID_SERIAL
+v1.0.0：初版
 
 用法：
     adb shell dumpsys jobscheduler > js.txt
@@ -32,8 +45,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.3"
-__date__ = "2026-11-30"
+__version__ = "v1.3.4"
+__date__ = "2026-12-04"
 
 STRICT_MASK = False
 
@@ -101,7 +114,8 @@ def parse_history(lines: list[str]) -> list[dict]:
             continue
         events.append((offset_ms(m.group(1), m.group(2), m.group(3), m.group(4)), m))
     # offset 是「距 dump 多久以前」：越大越舊。排序後由舊到新配對，不依賴檔案列印順序
-    events.sort(key=lambda e: -e[0])
+    # 同一毫秒時 START 排在 STOP 前面（key 第二項：START=0、STOP=1），否則 0 毫秒的 job 會被誤判為未結束
+    events.sort(key=lambda e: (-e[0], 0 if e[1].group(5).startswith("START") else 1))
     for off, m in events:
         kind, key, svc, reason = m.group(5), m.group(6), m.group(7), (m.group(8) or "").strip()
         if kind.startswith("START"):
