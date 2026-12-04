@@ -2,12 +2,18 @@
 # -*- coding: utf-8 -*-
 """
 verify_battery_pipeline.py - 固定樣本自動比對與欄位檢查腳本（防改壞、防漏段、防人為誤判）
-版本：v1.2.0
+版本：v1.3.0
 日期：2026-12-04
 
 【修正指南／改版檢查表】每次改版請同步改這四處（本腳本的「版號一致性檢查」也會檢查自己）：
   1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
 
+v1.3.0（2026-12-04，裝置 key 別名）：
+- 支援 device_alias.txt（格式「舊key = 新key」，與 alias_lib.sh 規則相同）：同裝置判斷、每台取最新樣本、charge-file 挑選、保留區資料夾檢查
+  都改用「標準 key」；充電檔因別名跨 key 混合時，「時間最新 N 份」改依時間戳排序（原本依檔名開頭）
+- 新增「1.6 裝置別名檢查」（保留區檢查順延為 1.7）：格式錯誤、同一舊 key 對應兩個新 key、循環、左右相同都算錯誤；有 device_alias.txt 卻沒有 alias_lib.sh
+  （shell 腳本會無聲忽略別名）也算錯誤；別名目標 key 沒有任何檔案只提示
+- 版號一致性檢查可辨識函式庫檔（alias_lib.sh 的 LIB_VERSION／LIB_DATE；刻意不用 SCRIPT_VERSION，避免被 source 時蓋掉主腳本版本）
 v1.2.0（2026-12-04，依「路徑與安全」檢查修正）：
 - 預設「完全不寫檔」：測試報告留在記憶體做比對，不再寫 /tmp/battery_verify_out（Termux 的 /tmp 唯讀會直接失敗）。
   只有指定 --out-dir 才落地；該資料夾無法建立時只警告並改回不寫檔
@@ -50,7 +56,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.2.0"
+__version__ = "v1.3.0"
 __date__ = "2026-12-04"
 
 
@@ -159,7 +165,7 @@ def script_versions(root: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for f in sorted(list(root.glob("*.py")) + list(root.glob("*.sh"))):
         text = f.read_text(encoding="utf-8", errors="replace")
-        m = re.search(rf'^(?:__version__|SCRIPT_VERSION)\s*=\s*"({VER_RE})"', text, re.M)
+        m = re.search(rf'^(?:__version__|SCRIPT_VERSION|LIB_VERSION)\s*=\s*"({VER_RE})"', text, re.M)
         if m:
             out[f.name] = m.group(1)
     return out
@@ -202,10 +208,10 @@ def check_version_consistency(root: Path) -> bool:
     ok = True
     for f in sorted(list(root.glob("*.py")) + list(root.glob("*.sh"))):
         text = f.read_text(encoding="utf-8", errors="replace")
-        code_ver = _first(rf'^(?:__version__|SCRIPT_VERSION)\s*=\s*"({VER_RE})"', text.splitlines())
-        code_date = _first(r'^(?:__date__|SCRIPT_DATE)\s*=\s*"(\d{4}-\d{2}-\d{2})"', text.splitlines())
+        code_ver = _first(rf'^(?:__version__|SCRIPT_VERSION|LIB_VERSION)\s*=\s*"({VER_RE})"', text.splitlines())
+        code_date = _first(r'^(?:__date__|SCRIPT_DATE|LIB_DATE)\s*=\s*"(\d{4}-\d{2}-\d{2})"', text.splitlines())
         if not code_ver:
-            print(f"  ℹ️  {f.name}：沒有 __version__／SCRIPT_VERSION，略過")
+            print(f"  ℹ️  {f.name}：沒有 __version__／SCRIPT_VERSION／LIB_VERSION，略過")
             continue
         head = _head(f)
         head_ver = _first(rf"版本(?:資訊)?[：:]\s*({VER_RE})", head)
@@ -277,6 +283,90 @@ def check_directory_boundaries(root: Path) -> bool:
     return ok
 
 
+ALIAS_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=\s*([A-Za-z0-9_-]+)\s*$")
+
+
+def load_aliases(root: Path) -> tuple[dict[str, str], list[str], list[str]]:
+    """讀 device_alias.txt（規則與 alias_lib.sh 相同）；回傳 (對照表, 錯誤, 警告)。"""
+    amap: dict[str, str] = {}
+    errors: list[str] = []
+    warns: list[str] = []
+    f = root / "device_alias.txt"
+    if not f.is_file():
+        return amap, errors, warns
+    for no, raw in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        line = raw.split("#", 1)[0].replace("\r", "")
+        if not line.strip():
+            continue
+        m = ALIAS_LINE_RE.match(line)
+        if not m:
+            errors.append(f"第 {no} 行格式不符（需為「舊key = 新key」，key 只可用英數、底線、減號）：{raw.strip()}")
+            continue
+        left, right = m.group(1), m.group(2)
+        if left == right:
+            warns.append(f"第 {no} 行左右相同（無作用）：{raw.strip()}")
+        elif left in amap and amap[left] != right:
+            errors.append(f"第 {no} 行：{left} 已對應到 {amap[left]}，又對應到 {right}（同一個舊 key 不可對應兩個新 key）")
+        else:
+            amap[left] = right
+    for start in list(amap):
+        seen = {start}
+        k = start
+        while k in amap:
+            k = amap[k]
+            if k in seen:
+                errors.append(f"別名循環：{start} → … → {k}")
+                break
+            seen.add(k)
+    return amap, errors, warns
+
+
+def canon(key: str, amap: dict[str, str]) -> str:
+    for _ in range(8):
+        nxt = amap.get(key)
+        if not nxt:
+            break
+        key = nxt
+    return key
+
+
+def check_alias_file(root: Path) -> tuple[bool, dict[str, str]]:
+    """裝置別名檢查（device_alias.txt）；回傳 (是否通過, 對照表)。"""
+    print("\n=== 1.6 裝置別名檢查（device_alias.txt）===")
+    f = root / "device_alias.txt"
+    if not f.is_file():
+        print("  ℹ️  沒有 device_alias.txt（舊 key 與新 key 的檔案不會互相掛載；做法見 Doze_Test.md「舊檔如何處理」）")
+        return True, {}
+    amap, errors, warns = load_aliases(root)
+    ok = True
+    for e in errors:
+        ok = False
+        print(f"  ❌ {e}")
+    for w in warns:
+        print(f"  ⚠️  {w}")
+    if not (root / "alias_lib.sh").is_file():
+        ok = False
+        print("  ❌ 有 device_alias.txt 但找不到 alias_lib.sh：dump_battery.sh／batch_battery.sh／keep_battery.sh 會無聲忽略別名")
+    # 別名目標 key 是否有檔案
+    reports = root / "reports"
+    keys_with_files: set[str] = set()
+    if reports.is_dir():
+        for p in reports.rglob("*"):
+            if p.is_file():
+                suf = _group_suffix(p.name)
+                m = STAMP_RE.match(p.name[: -len(suf)]) if suf else None
+                if m:
+                    keys_with_files.add(m.group(1))
+    for target in sorted(set(amap.values())):
+        if canon(target, amap) not in keys_with_files and target not in keys_with_files:
+            print(f"  ℹ️  別名目標 {target} 目前沒有任何檔案（還沒用新 key 抓過資料時屬正常）")
+    for left in sorted(amap):
+        if left not in keys_with_files:
+            print(f"  ℹ️  舊 key {left} 目前沒有任何檔案（可保留，或確認是否寫錯）")
+    print(f"  {'✅' if ok else '❌'} 別名 {len(amap)} 筆")
+    return ok, amap
+
+
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -303,9 +393,9 @@ def _group_suffix(name: str) -> str | None:
     return None
 
 
-def check_keep_area(root: Path) -> bool:
+def check_keep_area(root: Path, amap: dict[str, str] | None = None) -> bool:
     """保留區（reports/keep）防移錯檢查；只有「確定有問題」才回傳 False，建議性項目只警告。"""
-    print("\n=== 1.6 保留區檢查（reports/keep）===")
+    print("\n=== 1.7 保留區檢查（reports/keep）===")
     reports = root / "reports"
     keep = reports / "keep"
     legacy = reports / "處理" / "keep"
@@ -316,6 +406,7 @@ def check_keep_area(root: Path) -> bool:
         print("  ℹ️  尚未建立 reports/keep（沒有保留區時略過）")
         return True
 
+    amap = amap or {}
     excluded = _excluded_output_dirs(root)
     files = [p for p in sorted(keep.rglob("*")) if p.is_file() and p.name != "INDEX.tsv" and not _is_excluded(p, excluded)]
     if not files:
@@ -344,8 +435,8 @@ def check_keep_area(root: Path) -> bool:
         if not folders:
             warns += 1
             print(f"  ⚠️  {rel}：直接放在 keep/ 根目錄，建議放進 keep/{key}/")
-        elif key not in folders:
-            others = [f for f in folders if KEY_DIR_RE.match(f) and f != key]
+        elif key not in folders and canon(key, amap) not in folders:
+            others = [f for f in folders if KEY_DIR_RE.match(f) and f != key and f != canon(key, amap)]
             if others:
                 problems += 1
                 print(f"  ❌ 可能移錯裝置：{rel}（檔名 key = {key}，但所在資料夾是 {others[0]}）")
@@ -409,10 +500,16 @@ def check_keep_area(root: Path) -> bool:
     return ok
 
 
-def _device_key(prefix: str) -> str | None:
-    """${SAFE_MODEL}_${SAFE_ID}（與 batch_battery.sh 相同規則）；檔名不符規則回傳 None。"""
+def _device_key(prefix: str, amap: dict[str, str] | None = None) -> str | None:
+    """${SAFE_MODEL}_${SAFE_ID}（與 batch_battery.sh 相同規則，並依 device_alias.txt 轉成標準 key）；檔名不符規則回傳 None。"""
     m = STAMP_RE.match(prefix)
-    return m.group(1) if m else None
+    return canon(m.group(1), amap or {}) if m else None
+
+
+def _stamp(name: str) -> str:
+    """檔名中的時間戳 YYYYMMDD_HHMMSS（排序用）；沒有則回傳空字串。"""
+    m = re.search(r"(\d{8}_\d{6})_[a-z]+\.txt$", name)
+    return m.group(1) if m else ""
 
 
 def read_pinned(path: Path) -> list[str]:
@@ -424,7 +521,7 @@ def read_pinned(path: Path) -> list[str]:
     return out
 
 
-def discover_samples(root: Path, max_samples: int, charge_max: int = 10, pinned: list[str] | None = None) -> list[dict]:
+def discover_samples(root: Path, max_samples: int, charge_max: int = 10, pinned: list[str] | None = None, amap: dict[str, str] | None = None) -> list[dict]:
     """
     搜尋 *_raw.txt（reports/keep → 舊保留區 → reports；同名只收第一份，keep 優先；排除批次輸出資料夾）。
     樣本：有固定清單時只用清單內的；否則「每個裝置 key 取最新一份」，依 key 排序取前 max_samples 個。
@@ -455,9 +552,10 @@ def discover_samples(root: Path, max_samples: int, charge_max: int = 10, pinned:
     for p in all_bat:
         if p.stat().st_size <= 0:
             continue
-        key = _device_key(p.name[: -len("_battery.txt")])
+        key = _device_key(p.name[: -len("_battery.txt")], amap)
         if key and CHARGE_STATUS_RE.search(p.read_text(encoding="utf-8", errors="replace")):
             charge_idx.append((key, p))
+    charge_idx.sort(key=lambda kp: (_stamp(kp[1].name), kp[1].name))   # 別名會讓不同 key 的檔案混在一起：依時間戳排序
 
     def _prefix(raw: Path) -> str:
         return raw.name[:-8] if raw.name.endswith("_raw.txt") else raw.stem
@@ -472,8 +570,8 @@ def discover_samples(root: Path, max_samples: int, charge_max: int = 10, pinned:
                 print(f"  ⚠️  固定樣本清單內找不到 raw：{name}（已略過；檔案被移走或改名？）")
     else:
         latest: dict[str, Path] = {}
-        for r in raw_files:                                # raw_files 依檔名排序，同 key 內即為時間順序
-            latest[_device_key(_prefix(r)) or _prefix(r)] = r
+        for r in sorted(raw_files, key=lambda x: (_stamp(x.name), x.name)):   # 依時間戳排序，同一台（含別名）取最新
+            latest[_device_key(_prefix(r), amap) or _prefix(r)] = r
         chosen = [latest[k] for k in sorted(latest)][:max_samples]
 
     samples: list[dict] = []
@@ -486,7 +584,7 @@ def discover_samples(root: Path, max_samples: int, charge_max: int = 10, pinned:
         if not (props.is_file() and props.stat().st_size > 0):
             props = prop_by_name.get(f"{prefix}_props.txt", props)
 
-        key = _device_key(prefix)
+        key = _device_key(prefix, amap)
         charge_candidates: list[Path] = []
         if key and bat.is_file() and bat.stat().st_size > 0:   # 沒有本場 battery 時 battery.py 不會使用 charge-file
             charge_candidates = [p for k, p in charge_idx if k == key and p.name != bat.name]
@@ -592,7 +690,9 @@ def main() -> int:
     print()
     all_ok = check_syntax_and_versions(root) and version_ok
     all_ok = check_directory_boundaries(root) and all_ok
-    all_ok = check_keep_area(root) and all_ok
+    alias_ok, amap = check_alias_file(root)
+    all_ok = check_keep_area(root, amap) and all_ok
+    all_ok = alias_ok and all_ok
 
     if args.check_only:
         print("\n=== 總結（--check-only）===")
@@ -604,7 +704,7 @@ def main() -> int:
     pinned = read_pinned(samples_path) if samples_path.is_file() else None
     if pinned:
         print(f"  ℹ️  使用固定樣本清單：{samples_path.name}（{len(pinned)} 筆）")
-    samples = discover_samples(root, args.max_samples, args.charge_max, pinned)
+    samples = discover_samples(root, args.max_samples, args.charge_max, pinned, amap)
     if not samples:
         print("  ⚠️  未找到任何 *_raw.txt 樣本（已跳過樣本執行，僅完成語法檢查）。")
         return 0 if all_ok else 1

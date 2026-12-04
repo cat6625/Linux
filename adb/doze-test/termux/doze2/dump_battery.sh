@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：dump_battery.sh
-# 版本資訊：v1.9.20
+# 版本資訊：v1.9.21
 # 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.9.21（2026-12-04，裝置 key 改用裝置序號＋別名檔＋無裝置選單）：
+#   - 裝置代號（檔名的 devNNNNNN）改以「裝置本身的序號」計算：依序讀 ro.serialno → ro.boot.serialno，過濾空值／unknown／占位字串；
+#     讀不到才退回用連線位址（並警告）。Ubuntu 用 192.168.1.113、Termux 用 127.0.0.1 連同一台手機，現在會得到同一個 key，
+#     充電檔因此可以共用；同機型的兩台手機各自在 Termux 連 127.0.0.1 也不會再撞同一個 key。檔名只放雜湊，真實序號仍只在 _meta.txt
+#     （KEEP_SERIAL_IN_NAME=1 時改為放序號本身，序號優先於連線位址）
+#   - ⚠️ 相容性：新抓的檔案會用新 key，舊檔案（以連線位址算的 key）不會自動接上。新增 device_alias.txt（格式「舊key = 新key」，
+#     由 alias_lib.sh 載入）：自動掛載 --charge-file 時，別名視為同一台裝置。舊檔處理方式見 Doze_Test.md
+#   - 新增 --list-keys（列出 reports 內各 key 的場數、充電檔數與別名轉換結果；不需連線裝置）
+#   - 新增 --alias-suggest [舊IP ...] [--write]（依目前連線裝置算出新 key，並檢查 DEFAULT_IPS／127.0.0.1／指定舊 IP 對應的舊 key
+#     是否有舊檔，列出建議的別名行；--write 才寫入 device_alias.txt，且不重複寫）
+#   - 沒有任何 device 時不再直接結束：在互動終端機顯示 c／r／q 選單（與 -i 共用 no_device_menu）；
+#     非互動（cron、管線）仍回傳 exit 1。多台選單按 c 後仍沒有裝置也回到選單，不再結束。手動連線提示補上 Termux 本機寫法 127.0.0.1:PORT
 # v1.9.20（2026-12-04，依「路徑與安全」檢查修正）：
 #   - 路徑改以「腳本所在資料夾」為基準（SCRIPT_DIR）：OUT_DIR 預設 ${SCRIPT_DIR}/reports，battery.py／jobhist.py／battery_extract.py／
 #     device_notes.txt 也都從腳本資料夾找，不再依賴執行時的目前目錄（原本在別的目錄執行會找不到 battery.py 而「靜默略過」分析）。
@@ -121,13 +133,27 @@ set -u
 # 以腳本所在資料夾為基準（不依賴執行時的目前目錄，換機器／換資料夾也不會找錯檔）
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-SCRIPT_VERSION="v1.9.20"
+SCRIPT_VERSION="v1.9.21"
 SCRIPT_DATE="2026-12-04"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/reports}"
 OUT_DIR="${OUT_DIR%/}"
 BATTERY_PY="${BATTERY_PY:-${SCRIPT_DIR}/battery.py}"
 JOBHIST_PY="${JOBHIST_PY:-${SCRIPT_DIR}/jobhist.py}"
 EXTRACT_PY="${EXTRACT_PY:-${SCRIPT_DIR}/battery_extract.py}"
+
+# 裝置 key 別名（舊 key = 新 key）；alias_lib.sh 缺少時退回「不使用別名」
+if [ -f "${SCRIPT_DIR}/alias_lib.sh" ]; then
+  # shellcheck source=alias_lib.sh
+  . "${SCRIPT_DIR}/alias_lib.sh"
+else
+  declare -A ALIAS_MAP=()
+  load_aliases() { :; }
+  canon_key() { printf '%s' "$1"; }
+  if [ -f "${DEVICE_ALIAS:-${SCRIPT_DIR}/device_alias.txt}" ]; then
+    echo "⚠️ 找不到 ${SCRIPT_DIR}/alias_lib.sh，device_alias.txt 不會生效。" >&2
+  fi
+fi
+load_aliases
 DEFAULT_IPS="${DEFAULT_IPS:-192.168.1.112 192.168.1.113 192.168.1.142 192.168.1.140}"
 AUTO_SCAN_DEFAULT_IPS="${AUTO_SCAN_DEFAULT_IPS:-1}"
 FIXED_PORT="${FIXED_PORT:-5555}"   # 優先嘗試的固定 port；設為空字串可停用
@@ -183,6 +209,10 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   --charge-log [秒] [分] [關鍵字]  充電中連續取樣（預設每 60 秒、持續 15 分鐘；Ctrl-C 可提早結束），輸出可直接當 --charge-file 的 *_battery.txt
                       預設只取樣「插著充電器」的裝置；可用關鍵字（序號／IP／機型）指定，CHARGE_LOG_ALL=1 則取樣全部連線裝置
                       （給沒有 BattActionChangedLogBuffer 的機型，如 SM-M127F；需先插上充電器）
+  --list-keys         列出 reports 內各裝置 key 的場數／充電檔數／別名轉換結果（不需連線裝置）
+  --alias-suggest [舊IP ...] [--write]
+                      依目前連線裝置算出新 key，檢查舊 key（以 DEFAULT_IPS、127.0.0.1、指定舊 IP 計算）是否有舊檔，
+                      列出建議的別名行；加 --write 才寫入 device_alias.txt（不重複寫）
   --charge-file <檔>  手動追加一份 dumpsys battery 輸出（含充電段）給 battery.py --charge-file，可重複
                       （批次抓檔模式適用；自動搜尋同裝置 status: 2 的 *_battery.txt 仍會一併掛載）
   all, a              批次抓取所有正常連線裝置的 batterystats（預設會先自動掃描預設 IP）
@@ -198,6 +228,7 @@ ADB Doze 測試與裝置管理工具 (${SCRIPT_VERSION} | 更新日期: ${SCRIPT
   FIXED_PORT=5555           # 先試固定 port，成功就不掃描
   FORCE_SCAN=0              # 1 = IP 無回應時仍強制掃描
   OUT_DIR="${OUT_DIR}"   # 目前生效值（預設在腳本所在資料夾下的 reports）
+  DEVICE_ALIAS="<腳本資料夾>/device_alias.txt"   # 裝置 key 別名檔（舊key = 新key）
   CHARGE_SEARCH_DEPTH=6     # 自動搜尋同裝置充電檔的遞迴深度
   CHARGE_FILE_MAX=10        # 自動掛載 --charge-file 上限（0 = 不限）
 
@@ -249,14 +280,54 @@ get_model() {
   printf '%s\n' "$m"
 }
 
+# 序號是否可信（排除空值、unknown、全同字元、常見占位字串）
+valid_serial() {
+  local s="$1" low first
+  [ "${#s}" -ge 6 ] || return 1
+  low="$(printf '%s' "$s" | tr 'A-Z' 'a-z')"
+  case "$low" in
+    unknown|null|none|undefined|error:*|*"not found"*|*"no devices"*|*offline*|0123456789abcdef) return 1 ;;
+  esac
+  first="${s:0:1}"
+  [ -n "${s//"$first"/}" ] || return 1
+  return 0
+}
+
+# 讀取裝置本身的序號（不同連線方式：USB、區網 IP、Termux 的 127.0.0.1 都會得到同一個值）；讀不到回傳 1
+stable_serial() {
+  local conn="$1" prop s attempt
+  for attempt in 1 2 3; do
+    for prop in ro.serialno ro.boot.serialno; do
+      s="$(adb -s "$conn" shell getprop "$prop" 2>/dev/null | tr -d '\r[:space:]')"
+      if valid_serial "$s"; then
+        printf '%s' "$s"
+        return 0
+      fi
+    done
+    sleep 0.25
+  done
+  return 1
+}
+
+hash6() {
+  printf '%s' "$1" | cksum | cut -d' ' -f1 | cut -c1-6
+}
+
 anon_id() {
-  local serial="$1"
+  local serial="$1" stable="" base
+  stable="$(stable_serial "$serial")" || stable=""
   if [ "${KEEP_SERIAL_IN_NAME:-0}" = "1" ]; then
-    sanitize_id "$serial"
+    sanitize_id "${stable:-$serial}"
     return
   fi
-  # 只用 IP（去掉 :port）計算，無線偵錯 port 每次變動也能得到同一個代號
-  printf 'dev%s' "$(printf '%s' "${serial%%:*}" | cksum | cut -d' ' -f1 | cut -c1-6)"
+  if [ -n "$stable" ]; then
+    base="$stable"
+  else
+    # 退回舊做法：只用連線位址（去掉 :port）；這種 key 無法與其他連線方式共用
+    base="${serial%%:*}"
+    echo "⚠️ 讀不到 ${serial} 的裝置序號（ro.serialno），改用連線位址計算代號；這份檔案的 key 不會與其他連線方式共用。" >&2
+  fi
+  printf 'dev%s' "$(hash6 "$base")"
 }
 
 # 讀取 device_notes.txt：每行「機型或IP|說明」，回傳第一個符合者
@@ -528,7 +599,7 @@ prompt_manual_ip_connect() {
       echo "  $((idx+1))) ${def_arr[$idx]}"
     done
     echo "  a) 全部掃描並重連上述預設 IP（直接按 Enter 預設執行此項）"
-    echo "  或直接輸入其他 IP / IP:Port（輸入 q 取消）"
+    echo "  或直接輸入其他 IP / IP:Port（輸入 q 取消）；Termux 連本機請輸入 127.0.0.1:PORT（無線偵錯的 PORT 每次會變）"
     local choice
     read -rp "請選擇或輸入 IP: " choice
     choice=$(echo "$choice" | xargs)
@@ -1057,29 +1128,38 @@ else:
   return 0
 }
 
+# 沒有任何 device 時的選單：回傳 0 = 現在有裝置了；1 = 使用者離開（或輸入結束）
+no_device_menu() {
+  local ans
+  refresh_online_devices
+  while [ ${#DEVICES[@]} -eq 0 ]; do
+    echo "=========================================="
+    echo "❌ 目前沒有任何狀態為 device 的 ADB 裝置。"
+    if [ ${#OFFLINE_DEVICES[@]} -gt 0 ]; then
+      echo "⚠️  偵測到 offline 裝置：${OFFLINE_DEVICES[*]}"
+    fi
+    echo "  c) 掃描預設 IP (${DEFAULT_IPS}) 或手動輸入 IP/IP:Port 連線"
+    echo "  r) 重新掃描並嘗試重連 offline 裝置"
+    echo "  q) 離開程式"
+    read -rp "請輸入選項 (c/r/q 或直接按 Enter 重新整理): " ans || return 1
+    if [[ "$ans" == "q" || "$ans" == "Q" ]]; then
+      return 1
+    elif [[ "$ans" == "c" || "$ans" == "C" ]]; then
+      prompt_manual_ip_connect
+    elif [[ "$ans" == "r" || "$ans" == "R" ]]; then
+      recover_offline_devices
+    fi
+    refresh_online_devices
+  done
+  return 0
+}
+
 interactive_adb_loop() {
   refresh_online_devices
 
   while true; do
     if [ ${#DEVICES[@]} -eq 0 ]; then
-      echo "=========================================="
-      echo "❌ 目前沒有任何狀態為 device 的 ADB 裝置。"
-      if [ ${#OFFLINE_DEVICES[@]} -gt 0 ]; then
-        echo "⚠️  偵測到 offline 裝置：${OFFLINE_DEVICES[*]}"
-      fi
-      echo "  c) 掃描預設 IP (${DEFAULT_IPS}) 或手動輸入 IP/IP:Port 連線"
-      echo "  r) 重新掃描並嘗試重連 offline 裝置"
-      echo "  q) 離開程式"
-      read -rp "請輸入選項 (c/r/q 或直接按 Enter 重新整理): " retry_ans
-      if [[ "$retry_ans" == "q" || "$retry_ans" == "Q" ]]; then
-        exit 0
-      elif [[ "$retry_ans" == "c" || "$retry_ans" == "C" ]]; then
-        prompt_manual_ip_connect
-      elif [[ "$retry_ans" == "r" || "$retry_ans" == "R" ]]; then
-        recover_offline_devices
-      fi
-      refresh_online_devices
-      continue
+      no_device_menu || exit 0
     fi
 
     echo "=========================================="
@@ -1189,7 +1269,8 @@ has_charge_records() {
 #   來源 1：手動 --charge-file（不過濾內容）
 #   來源 2：OUT_DIR 遞迴（-maxdepth CHARGE_SEARCH_DEPTH）下同裝置的其他 *_battery.txt，且內容含 status: 2
 collect_charge_files() {
-  local key="${1}_${2}" own="${3:-}" f m base skip b seen=$'\n'
+  local key own="${3:-}" f m base skip b seen=$'\n'
+  key="$(canon_key "${1}_${2}")"
   local own_base="${own##*/}"
   local -a auto=()
   CHARGE_FILES_FOUND=()
@@ -1202,7 +1283,7 @@ collect_charge_files() {
   fi
 
   if [ -d "$OUT_DIR" ]; then
-    # 以檔名（含時間戳）排序，確保「最新」是依時間而不是依子資料夾名稱；
+    # 依「時間戳」排序（別名讓不同 key 的檔案混在一起，不能只看檔名開頭），確保「最新」真的是時間最新；
     # 同名副本（reports/ 與 reports/keep/ 各一份）排在一起且 keep/ 優先，下面只收第一份
     while IFS= read -r f; do
       [ -n "$f" ] && [ -s "$f" ] || continue
@@ -1215,7 +1296,7 @@ collect_charge_files() {
       base="${b%_battery.txt}"
       # 檔名需為 ${SAFE_MODEL}_${SAFE_ID}_YYYYMMDD_HHMMSS，避免機型名稱互為前綴時誤配
       [[ "$base" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
-      [ "${BASH_REMATCH[1]}" = "$key" ] || continue
+      [ "$(canon_key "${BASH_REMATCH[1]}")" = "$key" ] || continue
       has_charge_records "$f" || continue
       case "$seen" in *$'\n'"$b"$'\n'*) continue ;; esac
       skip=0
@@ -1226,9 +1307,9 @@ collect_charge_files() {
       fi
       seen+="$b"$'\n'
       [ "$skip" = "0" ] && auto+=("$f")
-    done < <(find "$OUT_DIR" -maxdepth "$CHARGE_SEARCH_DEPTH" -type f -name "${key}_*_battery.txt" 2>/dev/null \
-              | awk -F/ -v base="${OUT_DIR}/" '{ rel = substr($0, length(base) + 1); print $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
-              | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3 | cut -f3-)
+    done < <(find "$OUT_DIR" -maxdepth "$CHARGE_SEARCH_DEPTH" -type f -name "*_battery.txt" 2>/dev/null \
+              | awk -F/ -v base="${OUT_DIR}/" '{ rel = substr($0, length(base) + 1); n = split($NF, a, "_"); ts = (n >= 3) ? a[n-2] "_" a[n-1] : ""; print ts "\t" $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
+              | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2 -k3,3n -k4 | cut -f4-)
   fi
 
   if [ ${#auto[@]} -gt 0 ]; then
@@ -1368,6 +1449,130 @@ dump_device() {
   echo "✅ 完成輸出：${PREFIX}_*"
 }
 
+# 掃描 OUT_DIR（遞迴、同名檔只算一次）統計各 key：KEY_RAW／KEY_BAT／KEY_CHG／KEY_LAST
+scan_keys() {
+  declare -gA KEY_RAW=() KEY_BAT=() KEY_CHG=() KEY_LAST=()
+  local f b kind key ts seen=$'\n'
+  [ -d "$OUT_DIR" ] || return 0
+  while IFS= read -r f; do
+    b="${f##*/}"
+    case "$seen" in *$'\n'"$b"$'\n'*) continue ;; esac
+    seen+="$b"$'\n'
+    case "$b" in
+      *_raw.txt) kind=raw; b="${b%_raw.txt}" ;;
+      *_battery.txt) kind=bat; b="${b%_battery.txt}" ;;
+      *) continue ;;
+    esac
+    [[ "$b" =~ ^(.+)_([0-9]{8}_[0-9]{6})$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    ts="${BASH_REMATCH[2]}"
+    if [ "$kind" = "raw" ]; then
+      KEY_RAW[$key]=$(( ${KEY_RAW[$key]:-0} + 1 ))
+    else
+      KEY_BAT[$key]=$(( ${KEY_BAT[$key]:-0} + 1 ))
+      if [ -s "$f" ] && has_charge_records "$f"; then
+        KEY_CHG[$key]=$(( ${KEY_CHG[$key]:-0} + 1 ))
+      fi
+    fi
+    if [[ "$ts" > "${KEY_LAST[$key]:-}" ]]; then KEY_LAST[$key]="$ts"; fi
+  done < <(find "$OUT_DIR" -maxdepth "$CHARGE_SEARCH_DEPTH" -type f \( -name "*_raw.txt" -o -name "*_battery.txt" \) 2>/dev/null | LC_ALL=C sort)
+}
+
+list_keys() {
+  if [ ! -d "$OUT_DIR" ]; then
+    echo "找不到輸出資料夾：$OUT_DIR"
+    return 1
+  fi
+  scan_keys
+  local keys=() k
+  mapfile -t keys < <(printf '%s\n' "${!KEY_RAW[@]}" "${!KEY_BAT[@]}" | awk 'NF' | LC_ALL=C sort -u)
+  echo "裝置 key 一覽（${OUT_DIR}，遞迴 ${CHARGE_SEARCH_DEPTH} 層；同名檔只算一次）"
+  if [ ${#keys[@]} -eq 0 ]; then
+    echo "  （沒有符合命名規則的 *_raw.txt／*_battery.txt）"
+    return 0
+  fi
+  printf '  %-32s %-6s %-8s %-10s %-16s %s\n' "key" "raw" "battery" "含充電紀錄" "最新時間" "別名轉換後的標準 key"
+  for k in "${keys[@]}"; do
+    printf '  %-32s %-6s %-8s %-10s %-16s %s\n' "$k" "${KEY_RAW[$k]:-0}" "${KEY_BAT[$k]:-0}" "${KEY_CHG[$k]:-0}" "${KEY_LAST[$k]:--}" "$(canon_key "$k")"
+  done
+  echo "（標準 key 與 key 不同 = 已由 device_alias.txt 視為同一台裝置）"
+}
+
+# 依目前連線的裝置算出新 key，並檢查舊 key（連線位址型）是否有舊檔，列出建議的別名行
+alias_suggest() {
+  local write=0 extra=() a dev model safe_model new_id new_key src host h old_key
+  local cands n_files n_chg flag
+  local alias_file="${DEVICE_ALIAS:-${SCRIPT_DIR}/device_alias.txt}"
+  local suggest=()
+  for a in "$@"; do
+    case "$a" in
+      --write) write=1 ;;
+      *) extra+=("${a%%:*}") ;;
+    esac
+  done
+  refresh_online_devices
+  if [ ${#DEVICES[@]} -eq 0 ]; then
+    echo "❌ 沒有已連線的裝置，無法計算新 key（請先連線裝置，或執行 $0 -i 按 c 連線）。"
+    return 1
+  fi
+  scan_keys
+  local def_arr=()
+  read -ra def_arr <<< "$DEFAULT_IPS"
+  for dev in "${DEVICES[@]}"; do
+    model="$(get_model "$dev")"
+    model="${model:-未知型號}"
+    safe_model="$(sanitize_id "$model")"
+    if stable_serial "$dev" >/dev/null; then src="裝置序號（ro.serialno）"; else src="⚠️ 讀不到序號，退回連線位址"; fi
+    new_id="$(anon_id "$dev" 2>/dev/null)"
+    new_key="${safe_model}_${new_id}"
+    host="${dev%%:*}"
+    echo "=========================================="
+    echo "📱 [$model] ($dev)"
+    echo "   新 key：${new_key}（來源：${src}）"
+    cands=" "
+    for h in "$host" "${def_arr[@]}" "127.0.0.1" ${extra[@]+"${extra[@]}"}; do
+      h="${h%%:*}"
+      [ -n "$h" ] || continue
+      case "$cands" in *" $h "*) continue ;; esac
+      cands+="$h "
+      old_key="${safe_model}_dev$(hash6 "$h")"
+      [ "$old_key" = "$new_key" ] && continue
+      n_files=$(( ${KEY_RAW[$old_key]:-0} + ${KEY_BAT[$old_key]:-0} ))
+      n_chg="${KEY_CHG[$old_key]:-0}"
+      [ "$n_files" -gt 0 ] || continue
+      flag=""
+      case "$h" in 127.0.0.1|localhost) flag="（Termux 連本機的舊 key：同機型的多台手機會相同，請確認舊檔都屬於這一台）" ;; esac
+      if [ "$(canon_key "$old_key")" = "$(canon_key "$new_key")" ]; then
+        echo "   ✅ 已設定別名：${old_key}（以 ${h} 計算；raw ${KEY_RAW[$old_key]:-0}／battery ${KEY_BAT[$old_key]:-0}／含充電 ${n_chg}）"
+      else
+        echo "   ➕ 發現舊檔：${old_key}（以 ${h} 計算；raw ${KEY_RAW[$old_key]:-0}／battery ${KEY_BAT[$old_key]:-0}／含充電 ${n_chg}）${flag}"
+        suggest+=("${old_key} = ${new_key}")
+      fi
+    done
+  done
+  echo "=========================================="
+  if [ ${#suggest[@]} -eq 0 ]; then
+    echo "沒有需要新增的別名（舊 key 沒有檔案，或都已設定）。提示：舊檔若來自其他 IP，可把舊 IP 當參數：$0 --alias-suggest 192.168.1.50"
+    return 0
+  fi
+  echo "建議加入 ${alias_file}："
+  printf '  %s\n' "${suggest[@]}"
+  if [ "$write" != "1" ]; then
+    echo "（目前只是預覽；確認後加 --write 才會寫入：$0 --alias-suggest --write）"
+    return 0
+  fi
+  if [ ! -f "$alias_file" ]; then
+    printf '# 裝置 key 別名：每行「舊key = 新key」（右邊為標準 key）；# 之後為註解\n# 由 dump_battery.sh --alias-suggest --write 產生，可自行編輯\n' > "$alias_file" || { echo "❌ 無法建立 ${alias_file}"; return 1; }
+  fi
+  local line added=0
+  for line in "${suggest[@]}"; do
+    if grep -Fxq -- "$line" "$alias_file" 2>/dev/null; then continue; fi
+    printf '%s\n' "$line" >> "$alias_file" || { echo "❌ 寫入 ${alias_file} 失敗"; return 1; }
+    added=$((added + 1))
+  done
+  echo "✅ 已寫入 ${added} 行到 ${alias_file}。建議接著執行：python3 ${SCRIPT_DIR}/verify_battery_pipeline.py --check-only"
+}
+
 # 預處理 --charge-file（可重複、位置不拘），其餘參數維持原本的位置參數行為
 _posargs=()
 while [ $# -gt 0 ]; do
@@ -1415,6 +1620,15 @@ case "${1:-}" in
     batch_jobhist
     exit 0
     ;;
+  --list-keys)
+    list_keys
+    exit $?
+    ;;
+  --alias-suggest)
+    shift
+    alias_suggest "$@"
+    exit $?
+    ;;
   --charge-log)
     batch_charge_log "${2:-60}" "${3:-15}" "${4:-}"
     exit 0
@@ -1441,8 +1655,14 @@ recover_offline_devices
 refresh_online_devices
 
 if [ ${#DEVICES[@]} -eq 0 ]; then
-  echo "錯誤：未偵測到任何正常連線 (device) 的 ADB 裝置。"
-  exit 1
+  if [ -t 0 ] && [ -t 1 ]; then
+    echo "目前沒有已連線的 ADB 裝置。"
+    no_device_menu || { echo "已離開。"; exit 0; }
+  else
+    # 非互動（cron、管線）：維持以結束代碼 1 回報
+    echo "錯誤：未偵測到任何正常連線 (device) 的 ADB 裝置。"
+    exit 1
+  fi
 fi
 
 TARGETS=()
@@ -1483,8 +1703,7 @@ else
       prompt_manual_ip_connect
       refresh_online_devices
       if [ ${#DEVICES[@]} -eq 0 ]; then
-        echo "錯誤：目前沒有任何正常連線 (device) 的 ADB 裝置。"
-        exit 1
+        no_device_menu || { echo "已離開。"; exit 0; }
       fi
       continue
     elif [[ "$CHOICE" == "a" || "$CHOICE" == "A" ]]; then

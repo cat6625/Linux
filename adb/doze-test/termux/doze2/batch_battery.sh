@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：batch_battery.sh（離線批次重跑 battery.py）
-# 版本資訊：v1.1.2
+# 版本資訊：v1.1.3
 # 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.1.3（2026-12-04，裝置 key 別名）：
+#   - 支援 device_alias.txt（格式「舊key = 新key」，由 alias_lib.sh 載入）：同裝置判斷改用「標準 key」，舊 key（以連線位址計算）的充電檔
+#     可以掛載到新 key（依裝置序號計算）的場次；alias_lib.sh 缺少時退回不使用別名
+#   - 檔案排序改為「時間戳優先」（別名讓不同 key 的檔案混在一起，--charge-file 取「時間最新 N 份」不能只看檔名開頭）
 # v1.1.2（2026-12-04，依「路徑與安全」檢查修正）：
 #   - 路徑改以「腳本所在資料夾」為基準（SCRIPT_DIR）：BASE_DIR 預設 ${SCRIPT_DIR}/reports、SCRIPT_PATH 預設 ${SCRIPT_DIR}/battery.py，
 #     不再依賴執行時的目前目錄；BASE_DIR／SCRIPT_PATH 仍可用環境變數覆蓋（相對路徑則以目前目錄解讀）
@@ -47,7 +51,7 @@
 
 set -u
 
-SCRIPT_VERSION="v1.1.2"
+SCRIPT_VERSION="v1.1.3"
 SCRIPT_DATE="2026-12-04"
 
 if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
@@ -60,6 +64,20 @@ SCRIPT_PATH="${SCRIPT_PATH:-${SCRIPT_DIR}/battery.py}"
 BASE_DIR="${BASE_DIR:-${SCRIPT_DIR}/reports}"
 BASE_DIR="${BASE_DIR%/}"
 OUT_DIR="${BASE_DIR}/reports"
+
+# 裝置 key 別名（舊 key = 新 key）；alias_lib.sh 缺少時退回「不使用別名」
+if [ -f "${SCRIPT_DIR}/alias_lib.sh" ]; then
+  # shellcheck source=alias_lib.sh
+  . "${SCRIPT_DIR}/alias_lib.sh"
+else
+  declare -A ALIAS_MAP=()
+  load_aliases() { :; }
+  canon_key() { printf '%s' "$1"; }
+  if [ -f "${DEVICE_ALIAS:-${SCRIPT_DIR}/device_alias.txt}" ]; then
+    echo "⚠️ 找不到 ${SCRIPT_DIR}/alias_lib.sh，device_alias.txt 不會生效。" >&2
+  fi
+fi
+load_aliases
 SEARCH_DEPTH="${SEARCH_DEPTH:-6}"
 CHARGE_FILE_MAX="${CHARGE_FILE_MAX:-10}"
 [[ "$SEARCH_DEPTH" =~ ^[1-9][0-9]*$ ]] || SEARCH_DEPTH=6
@@ -114,8 +132,8 @@ OUT_PAT="$(glob_escape "$OUT_DIR")"
 find_sorted() {
   # $1 是 find 的 -name 樣式（要比對字面檔名時，呼叫端先用 glob_escape 處理）
   find "$BASE_DIR" -maxdepth "$SEARCH_DEPTH" -path "$OUT_PAT" -prune -o -type f -name "$1" -print 2>/dev/null \
-    | awk -F/ -v base="${BASE_DIR}/" '{ rel = substr($0, length(base) + 1); print $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
-    | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3 | cut -f3-
+    | awk -F/ -v base="${BASE_DIR}/" '{ rel = substr($0, length(base) + 1); n = split($NF, a, "_"); ts = (n >= 3) ? a[n-2] "_" a[n-1] : ""; print ts "\t" $NF "\t" ((rel ~ /^keep\// || rel ~ /\/keep\//) ? 0 : 1) "\t" $0 }' \
+    | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2 -k3,3n -k4 | cut -f4-
 }
 
 # 同名副本處理：已收過同名檔就略過；內容不同時警告（呼叫端傳入：新檔、已收的那份）
@@ -144,7 +162,7 @@ while IFS= read -r f; do
   b="${b%_battery.txt}"
   [[ "$b" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]] || continue
   has_charge_records "$f" || continue
-  CB_KEYS+=("${BASH_REMATCH[1]}")
+  CB_KEYS+=("$(canon_key "${BASH_REMATCH[1]}")")
   CB_PATHS+=("$f")
 done < <(find_sorted "*_battery.txt")
 
@@ -176,7 +194,7 @@ for raw in "${RAW_FILES[@]}"; do
   # key = ${SAFE_MODEL}_${SAFE_ID}；檔名不符命名規則時只用本場檔案，不跨場配對
   key=""
   if [[ "$base" =~ ^(.+)_[0-9]{8}_[0-9]{6}$ ]]; then
-    key="${BASH_REMATCH[1]}"
+    key="$(canon_key "${BASH_REMATCH[1]}")"
   fi
 
   args=(-f "$raw" -n 20 -m --merge-wl --strict-mask)

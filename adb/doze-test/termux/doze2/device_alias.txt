@@ -1,0 +1,8 @@
+# 裝置 key 別名：每行「舊key = 新key」（右邊為標準 key）；# 之後為註解
+# 下面 4 行是「Termux 連 127.0.0.1 時代的舊 key → 以序號計算的新 key」；沒有對應舊檔時不會有任何作用。
+# 同機型有兩台以上時，請只保留屬於其中一台的舊檔對應（見 Doze_Test.md「三之二」）。
+# Ubuntu 以區網 IP 抓的舊檔：執行 ./dump_battery.sh --alias-suggest（確認後加 --write）會依 DEFAULT_IPS 自動補上。
+SM-M127F_dev182832 = SM-M127F_dev113914
+SM-M146B_dev182832 = SM-M146B_dev824415
+SM-T220_dev182832 = SM-T220_dev161122
+21061119DG_dev182832 = 21061119DG_dev311181

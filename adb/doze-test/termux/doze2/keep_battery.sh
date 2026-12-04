@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：keep_battery.sh（把一場測試的整組檔案安全地搬進歷史保留區 reports/keep）
-# 版本資訊：v1.0.0
+# 版本資訊：v1.0.1
 # 更新日期：2026-12-04
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.0.1（2026-12-04，裝置 key 別名）：
+#   - 支援 device_alias.txt（alias_lib.sh）：保留區資料夾改用「標準 key」（舊 key 與新 key 的檔案會放在同一個資料夾）；
+#     檔名維持原樣不改，INDEX.tsv 第一欄記錄標準 key；預覽會標示「key 經別名轉為…」
 # v1.0.0（2026-12-04）：初版。目的：避免手動 mv 移錯／漏搬，並留下參考檔
 #   - 一次搬「同一場」的整組檔案：_raw／_props／_battery／_extract／_report／_jobhist
 #     （_meta.txt 含裝置真實序號，一律不搬、不進保留區，只提示）
@@ -34,7 +37,7 @@
 
 set -u
 
-SCRIPT_VERSION="v1.0.0"
+SCRIPT_VERSION="v1.0.1"
 SCRIPT_DATE="2026-12-04"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -43,6 +46,17 @@ APPLY=0
 FORCE=0
 NOTE=""
 ARGS=()
+
+# 裝置 key 別名（舊 key = 新 key）；alias_lib.sh 缺少時退回「不使用別名」
+if [ -f "${SCRIPT_DIR}/alias_lib.sh" ]; then
+  # shellcheck source=alias_lib.sh
+  . "${SCRIPT_DIR}/alias_lib.sh"
+else
+  declare -A ALIAS_MAP=()
+  load_aliases() { :; }
+  canon_key() { printf '%s' "$1"; }
+fi
+load_aliases
 
 SUFFIXES=(raw props battery extract report jobhist)   # 會搬的檔案類型（meta 不搬）
 CHARGE_RE='status:[[:space:]]*2([^0-9]|$)'
@@ -132,13 +146,17 @@ for arg in "${ARGS[@]}"; do
     echo "❌ 拒絕：$arg 的檔名不符「機型_dev代號_YYYYMMDD_HHMMSS」格式，搬進去也無法被自動配對。"
     fail=$((fail + 1)); continue
   fi
-  key="${BASH_REMATCH[1]}"
+  orig_key="${BASH_REMATCH[1]}"
   stamp="${BASH_REMATCH[2]}"
+  key="$(canon_key "$orig_key")"
   case "$SEEN" in *$'\n'"$prefix"$'\n'*) continue ;; esac
   SEEN+="$prefix"$'\n'
 
   echo "=========================================="
   echo "▶ ${prefix}（來源：${src_dir}）"
+  if [ "$key" != "$orig_key" ]; then
+    echo "  ℹ️ key 經 device_alias.txt 轉為標準 key：${key}（資料夾用標準 key，檔名不改）"
+  fi
 
   case "$src_dir/" in
     "$KEEP_DIR"/*) echo "  ❌ 拒絕：來源已在保留區內。"; fail=$((fail + 1)); continue ;;

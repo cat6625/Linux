@@ -1,18 +1,19 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.5｜更新日期：2026-12-04**
+**手冊版本：v1.1.6｜更新日期：2026-12-04**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
 | 檔案 | 版本 |
 | --- | --- |
 | `battery.py` | v1.3.6 |
-| `dump_battery.sh` | v1.9.20 |
-| `batch_battery.sh` | v1.1.2 |
-| `keep_battery.sh` | v1.0.0 |
+| `dump_battery.sh` | v1.9.21 |
+| `batch_battery.sh` | v1.1.3 |
+| `keep_battery.sh` | v1.0.1 |
+| `alias_lib.sh` | v1.0.0 |
 | `battery_extract.py` | v2.3.4 |
 | `jobhist.py` | v1.3.4 |
-| `verify_battery_pipeline.py` | v1.2.0 |
+| `verify_battery_pipeline.py` | v1.3.0 |
 
 ### 改版檢查表（修正指南）
 
@@ -21,6 +22,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.6（2026-12-04）**：裝置 key 與別名。① 檔名裡的裝置代號改以**裝置序號**（`ro.serialno`）計算，Ubuntu（`192.168.1.113`）與 Termux（`127.0.0.1`）連同一台手機會得到同一個 key，充電檔可共用，同機型的兩台手機也不會再撞同一個 key（`dump_battery.sh` v1.9.21）；② 新增 `device_alias.txt`＋`alias_lib.sh`（舊 key = 新 key），`dump_battery.sh`／`batch_battery.sh` v1.1.3／`keep_battery.sh` v1.0.1／`verify_battery_pipeline.py` v1.3.0 都支援；③ 新增 `--list-keys`、`--alias-suggest`；④ 沒有裝置時在互動終端機顯示 `c／r／q` 選單，不再直接結束；⑤ 充電檔「取時間最新 N 份」改依時間戳排序；⑥ 新增「三之二、裝置 key 與舊檔處理」。
 * **v1.1.5（2026-12-04）**：路徑與安全整理。① 所有腳本改以**腳本所在資料夾**為基準（`dump_battery.sh` v1.9.20、`batch_battery.sh` v1.1.2），不再依賴執行時的目前目錄；② 歷史保留區由 `reports/處理/keep/` 改為 `reports/keep/`（避免中文路徑），新增 `keep_battery.sh` v1.0.0（整組搬移＋`INDEX.tsv` 登記）；③ `verify_battery_pipeline.py` v1.2.0：預設不寫檔（Termux `/tmp` 唯讀不再出錯）、新增 `--check-only`、保留區檢查、固定樣本清單、基準防呆；④ `dump_battery.sh` 呼叫 `jobhist.py` 補上 `--strict-mask`、自動掛載充電檔加入同名副本去重；⑤ `jobhist.py` v1.3.4（補日期、修正同毫秒配對）；⑥ 新增「零、環境安裝與路徑規則」；腳本一律寫 `batch_battery.sh`（舊寫法 `batch-battery.sh` 已全部改掉）。
 * **v1.1.4（2026-12-03）**：`battery_extract.py` 更新至 v2.3.4（精華檔新增第 8 節 history 最小原始格式，`battery.py -f xxx_extract.txt` 可直接讀到 history，不必再手動 grep／cat 合併；修正充電中擷取時第 7 節把充電後電量當終點的問題）；Q4 改寫；`dump_battery.sh` 更新至 v1.9.19（`--charge-log` 電流單位判斷修正）；第八節補上 SM-T220 的充電到 80% 與拔電實測。
 * **v1.1.3（2026-12-02）**：更正「拔電後統計何時重置」——M127F 實測 logcat 顯示三星保護上限拔電的重置不符合 AOSP 任何一項條件（先前手冊把它歸為「低電量充到 ≥80%」是錯的）；新增第八節機型實測紀錄與 Q4（raw 太大時的替代做法）；`dump_battery.sh --charge-log` 改為預設只取樣插著充電器的裝置並可用關鍵字指定（v1.9.18）；`battery.py` 更新至 v1.3.6。
@@ -67,15 +69,17 @@
 | --- | --- | --- |
 | `dump_battery.sh` | 連線 ADB 裝置、擷取 `batterystats` / `battery` / `props` / `jobhist`，並產出精華檔與分析報告 | 預設輸出至 `reports/`，不分機型集中存放（`v1.9.16`） |
 | `batch_battery.sh` | 離線批次重跑 `battery.py`（使用既有歷史原始檔） | 預設掃描 `reports`（含子目錄，同名副本優先採用 `keep/`），輸出至 `reports/reports/`，避免覆蓋舊報告 |
-| `keep_battery.sh` | 把一場測試的**整組檔案**搬進歷史保留區 `reports/keep/<機型_dev代號>/`，並登記 `INDEX.tsv` | 預設只預覽；複製→驗證 sha256→才刪原檔；不覆蓋、不搬 `_meta.txt` |
+| `keep_battery.sh` | 把一場測試的**整組檔案**搬進歷史保留區 `reports/keep/<標準 key>/`，並登記 `INDEX.tsv` | 預設只預覽；複製→驗證 sha256→才刪原檔；不覆蓋、不搬 `_meta.txt` |
 | `verify_battery_pipeline.py` | 自動化版號／語法檢查、保留區檢查、樣本執行、欄位合理性檢查、批次報告交叉比對與基準快照比對 | 預設不寫檔；`--check-only` 只做環境與靜態檢查；支援 `--save-baseline` 與 `--baseline-dir` 做回歸比對 |
 | `battery.py` | 電池與待機耗電分析核心腳本 | 版本見上方對照表 |
 | `battery_extract.py` | 擷取 `*_raw.txt` 精華檔（`*_extract.txt`） | 由 `dump_battery.sh` 自動呼叫 |
 | `jobhist.py` | 分析 `dumpsys jobscheduler` 長任務與逾時紀錄 | 支援管線輸入（`-`）與 `--min`、`--top`、`--strict-mask` 參數 |
+| `alias_lib.sh` | 裝置 key 別名函式庫（被 `dump_battery.sh`、`batch_battery.sh`、`keep_battery.sh` 載入，不單獨執行） | 必須與上述腳本放同一資料夾；缺少時別名不會生效（verify 會報錯） |
+| `device_alias.txt` | 裝置 key 別名檔（選填）：每行 `舊key = 新key` | 放在腳本所在資料夾；用 `dump_battery.sh --alias-suggest --write` 產生，可手動編輯 |
 | `device_notes.txt` | 裝置測試情境設定檔（選填，放在腳本所在資料夾） | 格式為 `機型或IP|說明`，會自動寫入 `*_props.txt` 並印在報告標頭 |
 | `reports/` | `dump_battery.sh` 擷取新資料與新報告的預設輸出目錄 | 亦為 `batch_battery.sh` 預設掃描來源 |
 | `reports/reports/` | `batch_battery.sh` 預設重算報告的專屬輸出目錄 | 內含 `*_report.txt`（不可放非報告檔） |
-| `reports/keep/` | 歷史保留樣本區：`reports/keep/<機型_dev代號>/`（資料夾名 = 檔名的 key），另有 `INDEX.tsv`（每個檔案的 sha256、大小、充電筆數與電量範圍） | 請用 `keep_battery.sh` 搬檔；`verify_battery_pipeline.py` 優先搜尋來源並檢查是否移錯；亦可用 `BASE_DIR` 指定重跑 |
+| `reports/keep/` | 歷史保留樣本區：`reports/keep/<標準 key>/`（資料夾名 = 檔名的 key，有別名時為別名轉換後的標準 key），另有 `INDEX.tsv`（每個檔案的 sha256、大小、充電筆數與電量範圍） | 請用 `keep_battery.sh` 搬檔；`verify_battery_pipeline.py` 優先搜尋來源並檢查是否移錯；亦可用 `BASE_DIR` 指定重跑 |
 | `.verify_baseline/` | 基準報告快照目錄 | 建議存放在專案目錄下；只有檢查全部通過才會存（`--force-baseline` 例外） |
 | `.verify_samples.txt` | 固定樣本清單（`--pin-samples` 產生，選填） | 有此檔時 verify 只測清單內的樣本，基準比對不會因新資料而換樣本 |
 | `old-reports/` | 暫時移出的舊報告隔離區 | 避免測試或比對時被舊檔干擾 |
@@ -131,6 +135,10 @@ bash dump_battery.sh --help
 
 ### 常用環境變數
 
+* **沒有任何已連線裝置時**：在互動終端機會顯示 `c`（掃描預設 IP／手動輸入，Termux 連本機請輸入 `127.0.0.1:PORT`）、`r`（重連 offline）、`q`（離開）選單，不再直接結束；非互動執行（cron、管線）仍以結束代碼 1 回報。
+* `--list-keys`：列出 `reports` 內各 key 的場數、充電檔數與別名轉換結果（不需連線裝置）。
+* `--alias-suggest [舊IP ...] [--write]`：見「三之二」。
+* `DEVICE_ALIAS`：別名檔路徑（預設為腳本所在資料夾下的 `device_alias.txt`）
 * `OUT_DIR`：輸出目錄（預設為腳本所在資料夾下的 `reports`）
 * `BATTERY_PY`／`JOBHIST_PY`／`EXTRACT_PY`：分析腳本路徑（預設在腳本所在資料夾；找不到時會明確提示，不再靜默略過）
 * `DEFAULT_IPS`：預設掃描 IP 清單（空白分隔；**預設值以 `dump_battery.sh` 內的 `DEFAULT_IPS` 為準**，`--help` 會顯示目前生效值）
@@ -174,13 +182,14 @@ SCRIPT_PATH="/path/to/battery.py" ./batch_battery.sh
 
 ---
 
-## 三之一、 `keep_battery.sh`（v1.0.0）：歷史保留區整組搬移
+## 三之一、 `keep_battery.sh`（v1.0.1）：歷史保留區整組搬移
 
 ### 腳本目的
 
 手動 `mv` 容易漏搬、移錯機型、或搬到無法被自動配對的位置。本腳本一次搬**同一場**的整組檔案（`_raw`、`_props`、`_battery`、`_extract`、`_report`、`_jobhist`），並在 `reports/keep/INDEX.tsv` 留下參考紀錄。
 
 * **預設只預覽**，加 `--apply` 才真的搬。
+* 目的地資料夾用**標準 key**（`device_alias.txt` 轉換後）：舊 key 與新 key 的檔案會放在同一個資料夾，**檔名不改**。
 * 搬移方式為「複製 → 驗證 sha256 → 才刪原檔」，中途失敗不會遺失資料，也不會在保留區留下半組檔案。
 * **不覆蓋**：目的地已有同名檔就整組拒絕。
 * **`_meta.txt` 不搬**（含裝置真實序號）。
@@ -207,12 +216,62 @@ python3 verify_battery_pipeline.py --check-only
 
 * 充電用的 `_battery.txt` 很小，**永久保留**；`_raw.txt` 很大，只留代表性樣本，其餘靠 `_extract.txt`（見 Q4）。
 * 保留區留在 `reports/` 底下，`dump_battery.sh` 與 `batch_battery.sh` 才會自動掛載其中的充電檔。
-* 同一台裝置的 key 取決於 IP 雜湊（`SAFE_ID`）：**裝置 IP 若改變，key 會變，舊充電檔就配對不到**。建議固定 IP，或在備註記錄變更。
+* 裝置 key 的來源與舊檔相容問題，見「三之二」。
 * 手動搬檔後請跑 `python3 verify_battery_pipeline.py --check-only`；它會檢查檔名、整組是否齊全、所在資料夾與 key 是否相符、與 `reports/` 的同名副本、以及 `INDEX.tsv` 的 sha256。
 
 ---
 
-## 四、 `verify_battery_pipeline.py`（v1.2.0）：自動化檢測與基準比對
+## 三之二、 裝置 key 與舊檔處理
+
+### 規則（`dump_battery.sh` v1.9.21 起）
+
+* 檔名格式：`<機型>_<dev代號>_<YYYYMMDD_HHMMSS>_*.txt`；`機型_dev代號` 就是**裝置 key**，自動掛載充電檔（`--charge-file`）、`batch_battery.sh`、`verify_battery_pipeline.py` 都靠它判斷「是不是同一台裝置」。
+* **dev 代號改以裝置序號計算**：依序讀 `ro.serialno` → `ro.boot.serialno`，取雜湊的前 6 碼。不論用 USB、Ubuntu 的區網 IP 或 Termux 的 `127.0.0.1` 連線，同一台手機都得到**同一個 key**；兩台同機型的手機也會得到不同 key。
+* 序號讀不到、為 `unknown`／空值／全同字元／`0123456789ABCDEF` 等占位字串時，才退回舊做法（以連線位址計算），並印出警告；這種 key 無法與其他連線方式共用。
+* 檔名只放雜湊；真實序號只出現在 `_meta.txt`（含序號，請勿分享，也不要放進保留區）。
+* 舊做法（v1.9.20 以前）是以連線位址（去掉 port）計算：Ubuntu 的 `192.168.1.113` 與 Termux 的 `127.0.0.1` 會得到**不同的 key**，所以充電檔無法跨連線方式共用；同機型的多台手機各自在 Termux 連本機還會得到**相同的 key**（誤配風險）。
+
+### 舊檔不會自動接上新 key：三種處理方式
+
+| 方式 | 做法 | 建議 |
+| --- | --- | --- |
+| 1. 不處理 | 舊檔只會和「同一舊 key」的場次互相掛載（例如只在 Ubuntu 抓過的舊檔，仍能掛給 Ubuntu 的舊 key 場次，但不會掛給新 key 的場次） | 舊檔不重要時可用 |
+| 2. **建立別名（建議）** | 在 `device_alias.txt` 寫 `舊key = 新key`；`dump_battery.sh`、`batch_battery.sh`、`keep_battery.sh`、`verify_battery_pipeline.py` 都會把兩者視為同一台 | **檔名完全不動**，可隨時加減，風險最低 |
+| 3. 改檔名 | 把舊檔檔名中的 key 改成新 key | **不建議**：會破壞 `INDEX.tsv` 的檔名與 sha256 記錄、也無法復原；別名能做到同樣效果 |
+
+### 建立別名的步驟（方式 2）
+
+1. 先確認裝置已連線（Ubuntu 或 Termux 皆可），執行 `./dump_battery.sh --list-keys`，看目前 `reports` 內有哪些 key、各有幾場與幾份充電檔。
+2. 執行 `./dump_battery.sh --alias-suggest`（預覽，不寫檔）：
+   * 會顯示每台已連線裝置的**新 key**，並用「目前連線位址、`DEFAULT_IPS` 裡的每個 IP、`127.0.0.1`」算出可能的**舊 key**；有舊檔的才會列出建議行。
+   * 舊檔來自已不在 `DEFAULT_IPS` 的 IP，可把舊 IP 當參數：`./dump_battery.sh --alias-suggest 192.168.1.50`。
+3. 確認建議行正確後加 `--write`：`./dump_battery.sh --alias-suggest --write`（只會追加不存在的行，不會重複，也不會改既有行）。
+4. 執行 `python3 verify_battery_pipeline.py --check-only`：檢查別名格式、衝突、循環，以及是否缺 `alias_lib.sh`。
+5. 若有舊報告是在**沒有別名**時產生的（充電檔少掛了），用 `./batch_battery.sh` 重新產生 `reports/reports/` 的報告；`verify_battery_pipeline.py` 的基準若因此有差異，確認內容無誤後重存：`--save-baseline .verify_baseline`。
+
+### 格式與注意事項
+
+* 一行一筆：`舊key = 新key`，`#` 之後是註解；key 只可用英數、底線、減號。右邊是**標準 key**。
+* 同一個舊 key 只能對應一個新 key（衝突的那行會被略過並警告）；可串接（A→B、B→C），最多追 8 層。
+* **Termux 的舊 key 要特別小心**：舊做法下 Termux 連 `127.0.0.1`，所有同機型手機的舊 key 都相同。只有**同機型只有一台**時，這條別名才安全；有兩台以上同機型時，請只讓舊檔屬於其中一台的才建立別名。
+* 已搬進保留區的舊檔不用移動：`verify_battery_pipeline.py` 的保留區檢查，資料夾名等於檔名 key **或**其標準 key 都算正確。
+* 想知道某個舊 key 的檔案屬於哪一台：看同場的 `_meta.txt`（含 `serial=` 連線位址與 `model=`），或比對抓取時間。
+
+### 範例（以 Termux 連 `127.0.0.1` 的舊檔為例）
+
+```text
+# 舊 key = 新 key（右邊為標準 key）
+SM-M127F_dev182832 = SM-M127F_dev113914
+SM-M146B_dev182832 = SM-M146B_dev824415
+SM-T220_dev182832 = SM-T220_dev161122
+21061119DG_dev182832 = 21061119DG_dev311181
+```
+
+> 上例的 `dev182832` 是 `127.0.0.1` 的雜湊（舊 Termux key）；右邊是各機序號的雜湊（新 key）。Ubuntu 以區網 IP 抓的舊檔，用 `--alias-suggest` 會依 `DEFAULT_IPS` 自動算出，不用手算。
+
+---
+
+## 四、 `verify_battery_pipeline.py`（v1.3.0）：自動化檢測與基準比對
 
 ### 腳本目的
 
@@ -222,8 +281,9 @@ python3 verify_battery_pipeline.py --check-only
 * **[0.5] 環境檢查**：列出缺少的指令（只提示，Termux／Ubuntu 會給對應安裝指令）。
 * **[1] 語法與版本檢查**：檢查 `*.py`（`compile()`，不產生 `__pycache__`）、`*.sh`（`bash -n`）與 `battery.py -V`。
 * **[1.5] 目錄邊界檢查**：檢查 `reports/reports/` 輸出內容（不可含非報告檔）與 `reports/` 根目錄是否有誤放的 `*_report.txt`。
-* **[1.6] 保留區檢查**（`reports/keep`）：檔名格式、整組是否齊全、檔案所在資料夾與裝置 key 是否相符（**防移錯**）、與 `reports/` 同名副本的內容是否相同、`INDEX.tsv` 的檔案存在與 sha256。
-* **[2] 固定樣本執行與欄位檢查**：樣本預設為「每個裝置 key 取最新一份」（`--max-samples` 為台數上限），有 `.verify_samples.txt` 則只用清單內的；檢查必要段落、核心欄位格式、充電比值合理區間（`0.50~1.20`），以及報告標頭版本是否等於 `battery.py -V`。
+* **[1.6] 裝置別名檢查**（`device_alias.txt`）：格式錯誤、同一舊 key 對應兩個新 key、循環、有別名檔卻缺 `alias_lib.sh`（shell 腳本會無聲忽略別名）皆視為錯誤；別名目標沒有任何檔案只提示。
+* **[1.7] 保留區檢查**（`reports/keep`）：檔名格式、整組是否齊全、檔案所在資料夾與裝置 key（或其標準 key）是否相符（**防移錯**）、與 `reports/` 同名副本的內容是否相同、`INDEX.tsv` 的檔案存在與 sha256。
+* **[2] 固定樣本執行與欄位檢查**：樣本預設為「每台裝置（別名視為同一台）取最新一份」（`--max-samples` 為台數上限），有 `.verify_samples.txt` 則只用清單內的；檢查必要段落、核心欄位格式、充電比值合理區間（`0.50~1.20`），以及報告標頭版本是否等於 `battery.py -V`。
 * **[3] 批次報告交叉比對**與**基準快照比對（Baseline Diff）**：與 `reports/reports/`、`.verify_baseline` 對照，抓出非預期的內容變動。
 
 **預設完全不寫檔**（測試報告只留在記憶體）；指定 `--out-dir` 才會落地，該資料夾無法建立時只警告。
