@@ -2,12 +2,15 @@
 # -*- coding: utf-8 -*-
 """
 verify_battery_pipeline.py - 固定樣本自動比對與欄位檢查腳本（防改壞、防漏段、防人為誤判）
-版本：v1.3.0
+版本：v1.3.1
 日期：2026-12-04
 
 【修正指南／改版檢查表】每次改版請同步改這四處（本腳本的「版號一致性檢查」也會檢查自己）：
   1) 本檔頭「版本」「日期」  2) 下方變更紀錄最上面一筆  3) __version__  4) __date__
 
+v1.3.1（2026-12-04）：
+- 修正 1.5 目錄邊界檢查的誤報：reports/ 根目錄本來就會有 dump_battery.sh 每次抓取產生的 *_report.txt，不再警告，
+  改為只顯示份數（ℹ️）；仍檢查 reports/reports（batch_battery.sh 輸出區）內不可混入非報告檔
 v1.3.0（2026-12-04，裝置 key 別名）：
 - 支援 device_alias.txt（格式「舊key = 新key」，與 alias_lib.sh 規則相同）：同裝置判斷、每台取最新樣本、charge-file 挑選、保留區資料夾檢查
   都改用「標準 key」；充電檔因別名跨 key 混合時，「時間最新 N 份」改依時間戳排序（原本依檔名開頭）
@@ -56,7 +59,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "v1.3.0"
+__version__ = "v1.3.1"
 __date__ = "2026-12-04"
 
 
@@ -274,11 +277,9 @@ def check_directory_boundaries(root: Path) -> bool:
         print("  ℹ️  尚未建立 reports/reports（若尚未執行 batch_battery.sh 屬正常）")
 
     if reports_dir.is_dir():
-        stray_reports = [p.name for p in sorted(reports_dir.glob("*_report.txt"))]
-        if stray_reports:
-            print(f"  ⚠️  reports/ 根目錄發現 *_report.txt：{', '.join(stray_reports[:5])}（請確認是否為預期存放位置）")
-        else:
-            print("  ✅ reports/ 根目錄無誤放的 *_report.txt")
+        # reports/ 根目錄的 *_report.txt 是 dump_battery.sh 每次抓取的產出，屬正常，只顯示份數
+        n_root = len(list(reports_dir.glob("*_report.txt")))
+        print(f"  ℹ️  reports/ 根目錄有 {n_root} 份 dump_battery.sh 產生的報告（正常）")
 
     return ok
 

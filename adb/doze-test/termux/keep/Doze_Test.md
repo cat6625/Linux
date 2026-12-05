@@ -1,6 +1,6 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.7｜更新日期：2026-12-04**
+**手冊版本：v1.1.8｜更新日期：2026-12-04**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
@@ -13,7 +13,7 @@
 | `alias_lib.sh` | v1.0.0 |
 | `battery_extract.py` | v2.3.4 |
 | `jobhist.py` | v1.3.4 |
-| `verify_battery_pipeline.py` | v1.3.0 |
+| `verify_battery_pipeline.py` | v1.3.1 |
 
 ### 改版檢查表（修正指南）
 
@@ -22,6 +22,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.8（2026-12-04）**：`verify_battery_pipeline.py` v1.3.1：移除「reports/ 根目錄發現 `*_report.txt`」的誤報（那是 `dump_battery.sh` 每次抓取的正常產出，現在只顯示份數）。
 * **v1.1.7（2026-12-04）**：`dump_battery.sh` v1.9.22：無線偵錯 port 改變後，adb 留下的舊 port offline 殘留項會自動清除（`adb disconnect`）並從 offline 提示移除；「多台裝置」選單補上 `r`（原本提示「按 r」卻不接受）；補充 `--alias-suggest` 只列出「有舊檔」的候選的說明。
 * **v1.1.6（2026-12-04）**：裝置 key 與別名。① 檔名裡的裝置代號改以**裝置序號**（`ro.serialno`）計算，Ubuntu（`192.168.1.113`）與 Termux（`127.0.0.1`）連同一台手機會得到同一個 key，充電檔可共用，同機型的兩台手機也不會再撞同一個 key（`dump_battery.sh` v1.9.21）；② 新增 `device_alias.txt`＋`alias_lib.sh`（舊 key = 新 key），`dump_battery.sh`／`batch_battery.sh` v1.1.3／`keep_battery.sh` v1.0.1／`verify_battery_pipeline.py` v1.3.0 都支援；③ 新增 `--list-keys`、`--alias-suggest`；④ 沒有裝置時在互動終端機顯示 `c／r／q` 選單，不再直接結束；⑤ 充電檔「取時間最新 N 份」改依時間戳排序；⑥ 新增「三之二、裝置 key 與舊檔處理」。
 * **v1.1.5（2026-12-04）**：路徑與安全整理。① 所有腳本改以**腳本所在資料夾**為基準（`dump_battery.sh` v1.9.20、`batch_battery.sh` v1.1.2），不再依賴執行時的目前目錄；② 歷史保留區由 `reports/處理/keep/` 改為 `reports/keep/`（避免中文路徑），新增 `keep_battery.sh` v1.0.0（整組搬移＋`INDEX.tsv` 登記）；③ `verify_battery_pipeline.py` v1.2.0：預設不寫檔（Termux `/tmp` 唯讀不再出錯）、新增 `--check-only`、保留區檢查、固定樣本清單、基準防呆；④ `dump_battery.sh` 呼叫 `jobhist.py` 補上 `--strict-mask`、自動掛載充電檔加入同名副本去重；⑤ `jobhist.py` v1.3.4（補日期、修正同毫秒配對）；⑥ 新增「零、環境安裝與路徑規則」；腳本一律寫 `batch_battery.sh`（舊寫法 `batch-battery.sh` 已全部改掉）。
@@ -274,7 +275,7 @@ SM-T220_dev182832 = SM-T220_dev161122
 
 ---
 
-## 四、 `verify_battery_pipeline.py`（v1.3.0）：自動化檢測與基準比對
+## 四、 `verify_battery_pipeline.py`（v1.3.1）：自動化檢測與基準比對
 
 ### 腳本目的
 
@@ -283,7 +284,7 @@ SM-T220_dev182832 = SM-T220_dev161122
 * **[0] 版號一致性檢查**：每支 `*.py`／`*.sh` 的檔頭版本、日期、變更紀錄第一筆必須等於程式內 `__version__`／`SCRIPT_VERSION`；並比對本手冊的版本對照表（只警告；漏列腳本也會警告）。
 * **[0.5] 環境檢查**：列出缺少的指令（只提示，Termux／Ubuntu 會給對應安裝指令）。
 * **[1] 語法與版本檢查**：檢查 `*.py`（`compile()`，不產生 `__pycache__`）、`*.sh`（`bash -n`）與 `battery.py -V`。
-* **[1.5] 目錄邊界檢查**：檢查 `reports/reports/` 輸出內容（不可含非報告檔）與 `reports/` 根目錄是否有誤放的 `*_report.txt`。
+* **[1.5] 目錄邊界檢查**：檢查 `reports/reports/` 輸出內容（不可含非報告檔）；`reports/` 根目錄的 `*_report.txt` 是 `dump_battery.sh` 每次抓取的正常產出，只顯示份數。
 * **[1.6] 裝置別名檢查**（`device_alias.txt`）：格式錯誤、同一舊 key 對應兩個新 key、循環、有別名檔卻缺 `alias_lib.sh`（shell 腳本會無聲忽略別名）皆視為錯誤；別名目標沒有任何檔案只提示。
 * **[1.7] 保留區檢查**（`reports/keep`）：檔名格式、整組是否齊全、檔案所在資料夾與裝置 key（或其標準 key）是否相符（**防移錯**）、與 `reports/` 同名副本的內容是否相同、`INDEX.tsv` 的檔案存在與 sha256。
 * **[2] 固定樣本執行與欄位檢查**：樣本預設為「每台裝置（別名視為同一台）取最新一份」（`--max-samples` 為台數上限），有 `.verify_samples.txt` 則只用清單內的；檢查必要段落、核心欄位格式、充電比值合理區間（`0.50~1.20`），以及報告標頭版本是否等於 `battery.py -V`。
