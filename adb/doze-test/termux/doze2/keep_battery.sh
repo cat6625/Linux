@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # 腳本名稱：keep_battery.sh（把一場測試的整組檔案安全地搬進歷史保留區 reports/keep）
-# 版本資訊：v1.0.1
-# 更新日期：2026-12-04
+# 版本資訊：v1.1.0
+# 更新日期：2026-12-05
 #
 # 【修正指南／改版檢查表】每次改版請同步改這四處（verify_battery_pipeline.py 會檢查是否一致）：
 #   1) 本檔頭「版本資訊」「更新日期」  2) 下方變更紀錄最上面一筆  3) SCRIPT_VERSION  4) SCRIPT_DATE
 #
+# v1.1.0（2026-12-05）：
+#   - 新增 --only <類型[,類型…]>（raw、props、battery、extract、report、jobhist）與 --charge-only（= --only battery）：
+#     只搬指定類型，其餘檔案留在原處。原本給任何一個檔案路徑都會把「同一場的整組」一起搬（M14 這種整組有 683 KB raw 的場次不適合整組進保留區）；
+#     只搬 battery 時仍要求含充電紀錄（status: 2），否則拒絕（--force 才放行）
+#   - 新增 --restore：把已登記在 INDEX.tsv 的檔案搬回 reports/（複製→驗證 sha256 與索引記錄相符→更新索引→才刪保留區的檔案），
+#     不覆蓋、保留區檔案被改過就拒絕；會先備份 INDEX.tsv.bak。取代「手動搬出再手動改 INDEX.tsv」
+#   - 預覽時若給的是檔案路徑、但會搬的不只那一個檔案，提示可加 --only
 # v1.0.1（2026-12-04，裝置 key 別名）：
 #   - 支援 device_alias.txt（alias_lib.sh）：保留區資料夾改用「標準 key」（舊 key 與新 key 的檔案會放在同一個資料夾）；
 #     檔名維持原樣不改，INDEX.tsv 第一欄記錄標準 key；預覽會標示「key 經別名轉為…」
@@ -24,8 +31,13 @@
 #   ./keep_battery.sh --apply SM-M146B_dev123456_20261101_100000         # 真的搬
 #   ./keep_battery.sh --apply reports/SM-M146B_dev123456_20261101_100000_raw.txt   # 也可以直接給其中任一個檔案
 #   ./keep_battery.sh --apply --note "充電 20→80% 實測" 前綴1 前綴2 ...
+#   ./keep_battery.sh --apply --charge-only reports/SM-M146B_dev352722_20261201_225205_battery.txt   # 只搬充電檔，不帶 raw 等其他檔案
+#   ./keep_battery.sh --apply --restore SM-M146B_dev352722_20261201_163743                          # 搬回 reports/ 並更新索引
 #
 # 選項：
+#   --only <類型,…>    只搬指定類型（raw、props、battery、extract、report、jobhist；逗號分隔），其餘留在原處
+#   --charge-only      等同 --only battery（只搬充電紀錄檔，最常用）
+#   --restore          反向操作：把已登記在 INDEX.tsv 的檔案搬回 reports/（同樣預設只預覽，加 --apply 才執行）
 #   --apply            真的搬移（預設只預覽）
 #   --note <文字>      備註，寫進 INDEX.tsv
 #   --reports-dir <夾> 來源資料夾（預設 <腳本資料夾>/reports）；若參數是「既有檔案路徑」，則以該檔案所在資料夾為來源
@@ -37,13 +49,15 @@
 
 set -u
 
-SCRIPT_VERSION="v1.0.1"
-SCRIPT_DATE="2026-12-04"
+SCRIPT_VERSION="v1.1.0"
+SCRIPT_DATE="2026-12-05"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPORTS_DIR="${REPORTS_DIR:-${SCRIPT_DIR}/reports}"
 APPLY=0
 FORCE=0
+RESTORE=0
+ONLY=""
 NOTE=""
 ARGS=()
 
@@ -104,6 +118,11 @@ while [ $# -gt 0 ]; do
     -h|--help) show_help; exit 0 ;;
     --apply) APPLY=1; shift ;;
     --force) FORCE=1; shift ;;
+    --restore) RESTORE=1; shift ;;
+    --charge-only) ONLY="battery"; shift ;;
+    --only)
+      [ $# -ge 2 ] || die_env "--only 需要指定類型（例如 battery 或 raw,props,battery）。"
+      ONLY="$2"; shift 2 ;;
     --note)
       [ $# -ge 2 ] || die_env "--note 需要指定文字。"
       NOTE="$2"; shift 2 ;;
@@ -117,6 +136,17 @@ while [ $# -gt 0 ]; do
 done
 
 [ ${#ARGS[@]} -gt 0 ] || { show_help; exit 1; }
+if [ -n "$ONLY" ]; then
+  IFS=',' read -ra _only_arr <<< "$ONLY"
+  for _o in "${_only_arr[@]}"; do
+    case "$_o" in
+      raw|props|battery|extract|report|jobhist) ;;
+      *) die_env "--only 不認得的類型：${_o}（可用：raw、props、battery、extract、report、jobhist）" ;;
+    esac
+  done
+  SUFFIXES=("${_only_arr[@]}")
+  [ "$RESTORE" = "1" ] && die_env "--restore 不能和 --only 一起用（--restore 會搬回該場在索引內的所有檔案）。"
+fi
 sha_of /dev/null >/dev/null 2>&1 || die_env "找不到 sha256sum（Termux：pkg install coreutils；Ubuntu 內建）。"
 NOTE="${NOTE//$'\t'/ }"
 NOTE="${NOTE//$'\n'/ }"
@@ -126,6 +156,70 @@ KEEP_DIR="${REPORTS_DIR}/keep"
 INDEX="${KEEP_DIR}/INDEX.tsv"
 echo "keep_battery.sh ${SCRIPT_VERSION}（${SCRIPT_DATE}）｜$([ "$APPLY" = 1 ] && echo '執行模式' || echo '預覽模式（不動任何檔案；加 --apply 才會搬）')"
 echo "保留區：${KEEP_DIR}"
+
+# 反向操作：把 INDEX.tsv 內登記的某一場檔案搬回 REPORTS_DIR；成功回傳 0
+restore_group() {
+  local prefix="$1" rows row rel dest src want_sha got_sha idx_tmp
+  local -a r_files=() r_rows=()
+  if [ ! -f "$INDEX" ]; then
+    echo "  ❌ 找不到 ${INDEX}，無法搬回（沒有索引的檔案請自行用 mv）。"
+    return 1
+  fi
+  rows="$(awk -F'\t' -v p="/${prefix}_" '!/^#/ && NF >= 5 && index($3, p) > 0 { print }' "$INDEX")"
+  if [ -z "$rows" ]; then
+    echo "  ❌ INDEX.tsv 沒有這一場（${prefix}）的紀錄。"
+    return 1
+  fi
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    rel="$(printf '%s' "$row" | cut -f3)"
+    want_sha="$(printf '%s' "$row" | cut -f4)"
+    src="${KEEP_DIR}/${rel}"
+    dest="${REPORTS_DIR}/${rel##*/}"
+    if [ ! -f "$src" ]; then echo "  ❌ 保留區找不到：${rel}（索引有記錄）"; return 1; fi
+    got_sha="$(sha_of "$src")"
+    if [ "$got_sha" != "$want_sha" ]; then echo "  ❌ ${rel} 的 sha256 與索引不符（檔案被改過？），拒絕搬回。"; return 1; fi
+    if [ -e "$dest" ]; then echo "  ❌ 目的地已存在：${dest}（不覆蓋）"; return 1; fi
+    r_files+=("$rel"); r_rows+=("$row")
+    printf '    %-9s %s\n' "搬回" "${rel##*/}"
+  done <<< "$rows"
+  if [ "$APPLY" != "1" ]; then
+    echo "  （預覽）目的地：${REPORTS_DIR}/；加 --apply 才會搬回並從索引移除這 ${#r_files[@]} 筆。"
+    return 0
+  fi
+  local i ok=1 copied=()
+  for i in "${!r_files[@]}"; do
+    rel="${r_files[$i]}"; src="${KEEP_DIR}/${rel}"; dest="${REPORTS_DIR}/${rel##*/}"
+    if cp -p -- "$src" "$dest" 2>/dev/null && [ "$(sha_of "$dest")" = "$(printf '%s' "${r_rows[$i]}" | cut -f4)" ]; then
+      copied+=("$dest")
+    else
+      echo "  ❌ 複製或雜湊驗證失敗：${rel}"; ok=0; break
+    fi
+  done
+  if [ "$ok" = "1" ]; then
+    # 先備份索引，再用「去掉這幾筆」的內容覆蓋；成功才刪保留區的檔案
+    idx_tmp="${INDEX}.tmp"
+    cp -p -- "$INDEX" "${INDEX}.bak" 2>/dev/null || { echo "  ❌ 無法備份索引"; ok=0; }
+    if [ "$ok" = "1" ]; then
+      printf '%s\n' "${r_rows[@]}" > "${idx_tmp}.rm"
+      if grep -vxFf "${idx_tmp}.rm" "$INDEX" > "$idx_tmp" || [ -s "$idx_tmp" ]; then
+        mv -f -- "$idx_tmp" "$INDEX" || { echo "  ❌ 更新索引失敗"; ok=0; }
+      else
+        echo "  ❌ 更新索引失敗"; ok=0
+      fi
+      rm -f -- "${idx_tmp}.rm" "$idx_tmp"
+    fi
+  fi
+  if [ "$ok" != "1" ]; then
+    local c; for c in "${copied[@]}"; do rm -f -- "$c"; done
+    echo "  ↩️ 已還原：保留區與索引都沒有變動。"
+    return 1
+  fi
+  for rel in "${r_files[@]}"; do rm -f -- "${KEEP_DIR}/${rel}"; done
+  rmdir "${KEEP_DIR}/${r_files[0]%/*}" 2>/dev/null || true
+  echo "  ✅ 已搬回 ${#r_files[@]} 個檔案到 ${REPORTS_DIR}/，並從 INDEX.tsv 移除（備份：INDEX.tsv.bak）"
+  return 0
+}
 
 fail=0
 done_n=0
@@ -158,6 +252,11 @@ for arg in "${ARGS[@]}"; do
     echo "  ℹ️ key 經 device_alias.txt 轉為標準 key：${key}（資料夾用標準 key，檔名不改）"
   fi
 
+  if [ "$RESTORE" = "1" ]; then
+    if restore_group "$prefix"; then done_n=$((done_n + 1)); else fail=$((fail + 1)); fi
+    continue
+  fi
+
   case "$src_dir/" in
     "$KEEP_DIR"/*) echo "  ❌ 拒絕：來源已在保留區內。"; fail=$((fail + 1)); continue ;;
   esac
@@ -173,7 +272,7 @@ for arg in "${ARGS[@]}"; do
       echo "  ⚠️ ${prefix}_${s}.txt 是空檔，不搬。"
     fi
   done
-  if [ -s "${src_dir}/${prefix}_meta.txt" ]; then
+  if [ -z "$ONLY" ] && [ -s "${src_dir}/${prefix}_meta.txt" ]; then
     echo "  ℹ️ ${prefix}_meta.txt 含裝置真實序號，不搬進保留區（留在原處，不要分享）。"
   fi
   if [ ${#files[@]} -eq 0 ]; then
@@ -229,6 +328,17 @@ for arg in "${ARGS[@]}"; do
     printf '    %-9s %10s bytes  %s\n' "${sufs[$idx]}" "$sz" "${f##*/}"
     idx=$((idx + 1))
   done
+  if [ -z "$ONLY" ] && [ -f "$arg" ] && [ ${#files[@]} -gt 1 ]; then
+    echo "  ℹ️ 你給的是單一檔案，但這一場有 ${#files[@]} 個檔案會一起搬；只想搬某一類請加 --only（例如 --charge-only 只搬充電檔）。"
+  fi
+  if [ -n "$ONLY" ]; then
+    left=()
+    for s in raw props battery extract report jobhist; do
+      case ",${ONLY}," in *",${s},"*) continue ;; esac
+      [ -s "${src_dir}/${prefix}_${s}.txt" ] && left+=("$s")
+    done
+    [ ${#left[@]} -gt 0 ] && echo "  ℹ️ 只搬 ${ONLY}；留在原處：${left[*]}"
+  fi
   if [ "$APPLY" != "1" ]; then
     echo "  （預覽）加 --apply 才會搬移。"
     continue

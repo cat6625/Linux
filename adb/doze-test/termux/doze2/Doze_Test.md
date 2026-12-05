@@ -1,6 +1,6 @@
 # Doze Test 腳本與工作流程完整指令手冊
 
-**手冊版本：v1.1.8｜更新日期：2026-12-04**
+**手冊版本：v1.1.9｜更新日期：2026-12-05**
 
 ### 腳本版本對照表（`verify_battery_pipeline.py` 會與程式內版本常數比對，不一致會警告）
 
@@ -9,7 +9,7 @@
 | `battery.py` | v1.3.6 |
 | `dump_battery.sh` | v1.9.22 |
 | `batch_battery.sh` | v1.1.3 |
-| `keep_battery.sh` | v1.0.1 |
+| `keep_battery.sh` | v1.1.0 |
 | `alias_lib.sh` | v1.0.0 |
 | `battery_extract.py` | v2.3.4 |
 | `jobhist.py` | v1.3.4 |
@@ -22,6 +22,7 @@
 
 ### 手冊修訂紀錄
 
+* **v1.1.9（2026-12-05）**：`keep_battery.sh` v1.1.0：新增 `--only`／`--charge-only`（只搬充電檔，其餘檔案留在原處）與 `--restore`（把已登記的檔案安全搬回 `reports/` 並更新 `INDEX.tsv`，取代手動搬出與手動改索引）。給單一檔案路徑時，若整組檔案都會一起搬，預覽會提示改用 `--only`。
 * **v1.1.8（2026-12-04）**：`verify_battery_pipeline.py` v1.3.1：移除「reports/ 根目錄發現 `*_report.txt`」的誤報（那是 `dump_battery.sh` 每次抓取的正常產出，現在只顯示份數）。
 * **v1.1.7（2026-12-04）**：`dump_battery.sh` v1.9.22：無線偵錯 port 改變後，adb 留下的舊 port offline 殘留項會自動清除（`adb disconnect`）並從 offline 提示移除；「多台裝置」選單補上 `r`（原本提示「按 r」卻不接受）；補充 `--alias-suggest` 只列出「有舊檔」的候選的說明。
 * **v1.1.6（2026-12-04）**：裝置 key 與別名。① 檔名裡的裝置代號改以**裝置序號**（`ro.serialno`）計算，Ubuntu（`192.168.1.113`）與 Termux（`127.0.0.1`）連同一台手機會得到同一個 key，充電檔可共用，同機型的兩台手機也不會再撞同一個 key（`dump_battery.sh` v1.9.21）；② 新增 `device_alias.txt`＋`alias_lib.sh`（舊 key = 新 key），`dump_battery.sh`／`batch_battery.sh` v1.1.3／`keep_battery.sh` v1.0.1／`verify_battery_pipeline.py` v1.3.0 都支援；③ 新增 `--list-keys`、`--alias-suggest`；④ 沒有裝置時在互動終端機顯示 `c／r／q` 選單，不再直接結束；⑤ 充電檔「取時間最新 N 份」改依時間戳排序；⑥ 新增「三之二、裝置 key 與舊檔處理」。
@@ -185,13 +186,14 @@ SCRIPT_PATH="/path/to/battery.py" ./batch_battery.sh
 
 ---
 
-## 三之一、 `keep_battery.sh`（v1.0.1）：歷史保留區整組搬移
+## 三之一、 `keep_battery.sh`（v1.1.0）：歷史保留區搬移
 
 ### 腳本目的
 
 手動 `mv` 容易漏搬、移錯機型、或搬到無法被自動配對的位置。本腳本一次搬**同一場**的整組檔案（`_raw`、`_props`、`_battery`、`_extract`、`_report`、`_jobhist`），並在 `reports/keep/INDEX.tsv` 留下參考紀錄。
 
 * **預設只預覽**，加 `--apply` 才真的搬。
+* **預設搬「同一場的整組」**：即使只給其中一個檔案路徑，同場的 raw、props、extract、report、jobhist 也會一起搬。只想搬充電紀錄時用 `--charge-only`（等同 `--only battery`），其餘檔案留在原處；只搬 battery 時仍要求含 `status: 2` 充電紀錄。
 * 目的地資料夾用**標準 key**（`device_alias.txt` 轉換後）：舊 key 與新 key 的檔案會放在同一個資料夾，**檔名不改**。
 * 搬移方式為「複製 → 驗證 sha256 → 才刪原檔」，中途失敗不會遺失資料，也不會在保留區留下半組檔案。
 * **不覆蓋**：目的地已有同名檔就整組拒絕。
@@ -208,16 +210,24 @@ SCRIPT_PATH="/path/to/battery.py" ./batch_battery.sh
 # 2. 真的搬，並寫備註到 INDEX.tsv
 ./keep_battery.sh --apply --note "M146B 充電 20→80%" SM-M146B_dev123456_20261101_100000
 
-# 3. 一次搬多組（含只有充電紀錄的 *_battery.txt）
+# 3. 只搬充電檔（整場還有 raw 等一大堆檔案、不想整組搬時用這個；可一次給多個檔案）
+./keep_battery.sh --apply --charge-only reports/SM-M146B_dev352722_20261201_225205_battery.txt
+
+# 4. 一次搬多組（整組模式）
 ./keep_battery.sh --apply 前綴1 前綴2 前綴3
 
-# 4. 搬完立刻檢查有沒有移錯
+# 5. 搬錯了：安全搬回 reports/ 並從索引移除（預設只預覽；保留區檔案被改過會拒絕；會備份 INDEX.tsv.bak）
+./keep_battery.sh --restore 前綴
+./keep_battery.sh --apply --restore 前綴
+
+# 6. 搬完立刻檢查有沒有移錯
 python3 verify_battery_pipeline.py --check-only
 ```
 
 ### 保留區建議做法
 
-* 充電用的 `_battery.txt` 很小，**永久保留**；`_raw.txt` 很大，只留代表性樣本，其餘靠 `_extract.txt`（見 Q4）。
+* 充電用的 `_battery.txt` 很小，**永久保留**（用 `--charge-only` 搬）；`_raw.txt` 很大，只留代表性樣本，其餘靠 `_extract.txt`（見 Q4）。
+* **不要手動搬進搬出保留區、也不要手動刪 `INDEX.tsv`**：用 `--restore` 搬回，索引會一起更新；手動搬出會讓 verify 報「INDEX.tsv 記錄的檔案不存在」。
 * 保留區留在 `reports/` 底下，`dump_battery.sh` 與 `batch_battery.sh` 才會自動掛載其中的充電檔。
 * 裝置 key 的來源與舊檔相容問題，見「三之二」。
 * 手動搬檔後請跑 `python3 verify_battery_pipeline.py --check-only`；它會檢查檔名、整組是否齊全、所在資料夾與 key 是否相符、與 `reports/` 的同名副本、以及 `INDEX.tsv` 的 sha256。
