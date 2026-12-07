@@ -727,6 +727,14 @@ prepare_batch_devices() {
   refresh_online_devices
 
   if [ ${#DEVICES[@]} -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+      echo "目前沒有已連線的 ADB 裝置。"
+      no_device_menu || return 1
+      refresh_online_devices
+    fi
+  fi
+
+  if [ ${#DEVICES[@]} -eq 0 ]; then
     echo "錯誤：未偵測到任何正常連線 (device) 的 ADB 裝置。"
     return 1
   fi
@@ -988,7 +996,7 @@ run_quick_command() {
       if ! require_python; then
         return 1
       fi
-      echo "▶ 執行：dumpsys meminfo Total PSS 排行（前 25 名 + pearlauncher 定位）"
+      echo "▶ 執行：dumpsys meminfo Total PSS 排行（前 25 名 + 目標行程定位）"
       local mem_raw
       mem_raw=$(adb -s "$target_dev" shell dumpsys meminfo 2>/dev/null | tr -d '\r')
       if printf '%s\n' "$mem_raw" | grep -q 'DUMP TIMEOUT'; then
@@ -1069,22 +1077,33 @@ rows = sorted(best.values(), key=lambda x: x[0], reverse=True)
 total = len(rows)
 
 print(f"（資料來源：Total {src} by process，共 {total} 個唯一行程）")
+
+TARGET_KEYWORDS = ["pearlauncher", "lawnchair", "launcher", "miui.home"]
+
+def match_target(body):
+    low = body.lower()
+    for kw in TARGET_KEYWORDS:
+        if kw in low:
+            return kw
+    return None
+
 targets = []
 for rank, (val, body) in enumerate(rows, 1):
-    is_target = "pearlauncher" in body.lower()
-    if is_target:
-        targets.append((rank, val, body))
-    if rank <= 25 or is_target:
-        mark = "  <-- TARGET (pearlauncher)" if is_target else ""
+    hit = match_target(body)
+    if hit:
+        targets.append((rank, val, body, hit))
+    if rank <= 25 or hit:
+        mark = f"  <-- TARGET ({hit})" if hit else ""
         print(f"#{rank:<3} {val:>10,}K : {body}{mark}")
 
 print()
-print("--- pearlauncher 排名摘要 ---")
+print("--- 目標行程排名摘要 ---")
+names = "、".join(TARGET_KEYWORDS)
 if not targets:
-    print("未在行程清單中找到 pearlauncher")
+    print(f"未在行程清單中找到 {names}")
 else:
-    for rank, val, body in targets:
-        print(f"名次: #{rank} / {total} | {src}: {val:,}K ({val / 1024:.1f} MB) | {body}")
+    for rank, val, body, hit in targets:
+        print(f"名次: #{rank} / {total} | {src}: {val:,}K ({val / 1024:.1f} MB) | [{hit}] {body}")
 '
       local py_status=${PIPESTATUS[1]}
       echo "(Python exit code: $py_status)"
