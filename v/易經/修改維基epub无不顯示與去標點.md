@@ -4,40 +4,16 @@
 
 **尋找：**
 ```regex
-<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无&quot;}}"/>
+<span\b[^>]*?typeof="mw:LanguageVariant"[^>]*?data-mw-variant="\{&quot;disabled&quot;:\{&quot;t&quot;:&quot;([^&quot;]+)&quot;\}\}"\s*\/>
 ```
 
 **取代為：**
 ```text
-无
+\1
 ```
 
-先用「尋找下一個」抽查幾處，確認找到的是空標籤，再按「全部取代」。你這本書中，這條規則找到 257 處。
+先用「尋找下一個」抽查幾處，確認找到的是空標籤，再按「全部取代」。你這本書中，這條規則找到 397 處。
 
-**尋找：**
-```regex
-<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;于&quot;}}"/>
-```
-
-**取代為：**
-```text
-于
-```
-
-先用「尋找下一個」抽查幾處，確認找到的是空標籤，再按「全部取代」。你這本書中，這條規則找到 119 處。
-
-
-**尋找：**
-```regex
-<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;乾&quot;}}"/>
-```
-
-**取代為：**
-```text
-乾
-```
-
-先用「尋找下一個」抽查幾處，確認找到的是空標籤，再按「全部取代」。你這本書中，這條規則找到 15 處。
 
 
 
