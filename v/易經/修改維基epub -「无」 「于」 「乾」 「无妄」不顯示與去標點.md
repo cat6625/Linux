@@ -23,6 +23,16 @@
 <span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;于&quot;}}"/>
 ```
 
+---
+> 其他 10 次
+
+```txt
+<meta typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;周易/无妄&quot;},&quot;title&quot;:true}"/>
+<meta typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;周易/乾&quot;},&quot;title&quot;:true}"/>
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;twoway&quot;:[{&quot;l&quot;:&quot;zh-hant&quot;,&quot;t&quot;:&quot;資訊&quot;},{&quot;l&quot;:&quot;zh-hans&quot;,&quot;t&quot;:&quot;信息&quot;}]}"/>
+<meta typeof="mw:LanguageVariant" data-mw-variant="{&quot;add&quot;:true,&quot;twoway&quot;:[{&quot;l&quot;:&quot;*&quot;,&quot;t&quot;:&quot;乾&quot;}]}"/>
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;twoway&quot;:[{&quot;l&quot;:&quot;zh&quot;,&quot;t&quot;:&quot;本作品收錄於&quot;},{&quot;l&quot;:&quot;zh-hant&quot;,&quot;t&quot;:&quot;本作品收錄於&quot;},{&quot;l&quot;:&quot;zh-hans&quot;,&quot;t&quot;:&quot;本作品收录于&quot;}]}"/>
+```
 
 ---
 ### 2. 移除指定的中文標點
