@@ -14,9 +14,17 @@
 
 先用「尋找下一個」抽查幾處，確認找到的是空標籤，再按「全部取代」。你這本書中，這條規則找到 397 處。
 
+---
+> 統計 无257次 无妄1次 乾15次 于119次
+```txt
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无&quot;}}"/> 
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无妄&quot;}}"/>
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;乾&quot;}}"/>
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;于&quot;}}"/>
+```
 
 
-
+---
 ### 2. 移除指定的中文標點
 
 **尋找：**
