@@ -17,7 +17,7 @@
 ---
 > 統計 无257次 无妄1次 乾15次 于119次
 ```txt
-<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无&quot;}}"/> 
+<span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无&quot;}}"/>
 <span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;无妄&quot;}}"/>
 <span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;乾&quot;}}"/>
 <span typeof="mw:LanguageVariant" data-mw-variant="{&quot;disabled&quot;:{&quot;t&quot;:&quot;于&quot;}}"/>
