@@ -3,10 +3,11 @@
 """
 compare_guaci.py — 《周易》六十四卦卦辭：epub 與參照稿（王弼整理版）嚴格比對
 
-版本：1.0.1
+版本：1.0.2
 更新日期：2026-12-11
 
 修正指南（changelog）
+- v1.0.2 (2026-12-11) 修正否卦抓取過頭（該頁爻辭標題用「，」而非「：」）；註記備註文字改為「epub 內註記」
 - v1.0.1 (2026-12-11) 支援維基文庫 variant-tooltip 懸浮註記（含多個「一作」與自訂註記），註記不計入文字比對
 - v1.0.0 (2026-12-11) 初版：
   * 輸入可為 epub（zip）或純文字轉出檔（- **易經：** 格式）
@@ -24,7 +25,7 @@ compare_guaci.py — 《周易》六十四卦卦辭：epub 與參照稿（王弼
 """
 import argparse, csv, difflib, html, os, re, sys, zipfile
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 DATE = "2026-12-11"
 
 ALIAS = {"習坎": "坎", "妄": "无妄"}                      # epub 卦名 → 參照稿卦名
@@ -33,7 +34,7 @@ VARIANT = {frozenset("无無"): "无/無", frozenset("于於"): "于/於",
            frozenset("瓶甁"): "瓶/甁", frozenset("橈撓"): "橈/撓", frozenset("征徵"): "征/徵"}
 RE_PUNCT = re.compile(r"[，。；：、？！「」『』（）()\s·\-]")
 RE_NOTE = re.compile(r"〔註:([^〕]*)〕|一作(?:[「『][^」』]*[」』][、，或]*)+")
-RE_STOP = re.compile(r"^(初[六九]|[六九][二三四五]|上[六九]|用[六九])：")
+RE_STOP = re.compile(r"^(初[六九]|[六九][二三四五]|上[六九]|用[六九])[：，:,]")
 RE_REFLINE = re.compile(r"^\s*(\d+)\.\s*([^\s：:]+)\s*[：:]?\s*(.+?)\s*$")
 
 
@@ -160,7 +161,7 @@ def main():
         e_clean = RE_NOTE.sub("", e)
         rt, et = strip_p(tb[name]), strip_p(e_clean)
         if notes:
-            rows.append((name, "異文註記", "、".join(notes), "", "epub 內「一作」，不計差異"))
+            rows.append((name, "異文註記", "、".join(notes), "", "epub 內註記，不計差異"))
         # 參照稿內部不一致
         pt = strip_p(pb.get(name, ""))
         if pt and pt != rt:
