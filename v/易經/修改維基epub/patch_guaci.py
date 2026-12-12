@@ -3,24 +3,32 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.0.0
-更新日期：2026-12-11
+版本：1.1.0
+更新日期：2026-12-12
 
 修正指南（changelog）
-- v1.0.0 (2026-12-11) 初版：
-  * 萃卦卦辭補起首「亨」（維基文庫缺漏；ctext／易學網／易學藏王弼注本皆有），加懸浮註記
-  * 革卦「已日」→「巳日」（依阮元校刻書影），加懸浮註記「一作「已」、「己」」
-  * 註記沿用維基文庫原有的 variant-text / variant-tooltip 標記（如未濟「國／一作「邦」」）
-  * 找不到目標時明確警告；可重複執行（已修正者不會重複套用）
+- v1.1.0 (2026-12-12) 新增彖傳修正：
+  * 檔首彖傳頁：乾補「首出庶物，萬國咸寧」、屯「宜尋建侯」→「宜建侯」、離補「亨」、
+    困「因而」→「困而」、震刪「不喪匕鬯」、革「已日」→「巳日」（加註記）
+  * 各卦頁彖傳對齊檔首版：履刪「利貞」、坎「坎之時用」→「險之時用」、解／革刪「義」、
+    革「信也」→「信之」、小過刪多餘的「有」
+  * 新增 --unify-chars（預設關閉）：統一用字（無→无、説→說、徵→征、陞→升、撓→橈、掩→揜、
+    甁→瓶、百谷→百穀，以及同人／臨／夬／訟彖傳引經處的於→于）
+  * 每項修正獨立計數，找不到目標會警告
+- v1.0.0 (2026-12-11) 初版：萃卦補起首「亨」；革卦「已日」→「巳日」＋註記
+
+註記沿用維基文庫原有的 variant-text / variant-tooltip 標記（如未濟「國／一作「邦」」）。
+可重複執行（已修正者不會重複套用）。
 
 用法：
-  python patch_guaci.py 周易_fixed.epub              # 輸出 周易_fixed_patched.epub
+  python patch_guaci.py 周易_fixed.epub                  # 輸出 周易_fixed_patched.epub
   python patch_guaci.py 周易_fixed.epub out.epub --dry-run
+  python patch_guaci.py 周易_fixed.epub --unify-chars    # 另外統一用字
 """
 import argparse, os, re, sys, zipfile
 
-VERSION = "1.0.0"
-DATE = "2026-12-11"
+VERSION = "1.1.0"
+DATE = "2026-12-12"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -51,6 +59,11 @@ def ensure_style(s):
     return s, about
 
 
+def sub(pat, repl, s, count=0):
+    return re.subn(pat, repl, s, count=count)
+
+
+# ── 卦辭／爻辭 ──
 def patch_cui(s):
     pat = re.compile(r"(<b>\s*萃\s*</b>\s*：\s*)(王假有廟)")
     if not pat.search(s):
@@ -64,9 +77,73 @@ def patch_ge(s):
     return re.subn(r"已日", lambda m: tip("巳", "一作「已」、「己」", about) + "日", s)
 
 
-PATCHES = [  # (名稱, 判斷是否為該卦頁面的簽名, 修正函式)
-    ("萃：補起首「亨」", re.compile(r"<b>\s*萃\s*</b>\s*："), patch_cui),
-    ("革：已日→巳日＋註記", re.compile(r"<b>\s*革\s*</b>\s*："), patch_ge),
+# ── 彖傳：檔首彖頁 ──
+def t_qian(s):
+    return sub(r"(保合[太大]和(?:〈[^〉]*〉)?，乃利貞。)(?!首出庶物)", r"\1首出庶物，萬國咸寧。", s, 1)
+
+
+def t_tun(s):
+    return sub("宜尋建侯", "宜建侯", s)
+
+
+def t_li(s):
+    return sub("故，是以", "故亨，是以", s)
+
+
+def t_kun(s):
+    return sub("因而不失其所", "困而不失其所", s)
+
+
+def t_zhen(s):
+    return sub(r"[“「]不喪匕鬯[”」]，", "", s)
+
+
+def t_ge(s):
+    s, about = ensure_style(s)
+    return re.subn(r"已日", lambda m: tip("巳", "一作「已」、「己」", about) + "日", s)
+
+
+# ── 彖傳：各卦頁（對齊檔首版）──
+def p_lv(s):    return sub(r"(不咥人，亨)，利貞(。剛中正)", r"\1\2", s)
+def p_kan(s):   return sub("坎之時用大矣哉", "險之時用大矣哉", s)
+def p_jie(s):   return sub("解之時義大矣哉", "解之時大矣哉", s)
+def p_ge2(s):
+    s, c1 = sub("革之時義大矣哉", "革之時大矣哉", s)
+    s, c2 = sub(r"(革而信)也", r"\1之", s)
+    return s, c1 + c2
+def p_xg(s):    return sub("有飛鳥之象焉，有飛鳥遺之音", "有飛鳥之象焉，飛鳥遺之音", s)
+
+
+# ── 選用：統一用字（--unify-chars）──
+def u_chars(s):
+    n = 0
+    for a, b in [("無", "无"), ("説", "說"), ("徵", "征"), ("陞", "升"), ("撓", "橈"), ("掩", "揜"),
+                 ("甁", "瓶"), ("百谷", "百穀"), ("入於淵", "入于淵"), ("至於八月", "至于八月"),
+                 ("同人於野", "同人于野"), ("揚於王庭", "揚于王庭")]:
+        s, c = re.subn(a, b, s)
+        n += c
+    return s, n
+
+
+SIG_TUAN = re.compile(r"(?s)^(?=.*大哉乾元)(?=.*湯武革命)")        # 檔首彖頁
+def _b(name): return re.compile(r"<b>\s*" + name + r"\s*</b>\s*：")
+
+# (名稱, 判斷頁面的簽名, 修正函式, 是否選用)
+PATCHES = [
+    ("萃：補起首「亨」", _b("萃"), patch_cui, False),
+    ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, False),
+    ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, False),
+    ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, False),
+    ("彖傳(檔首) 離：補「亨」", SIG_TUAN, t_li, False),
+    ("彖傳(檔首) 困：因而→困而", SIG_TUAN, t_kun, False),
+    ("彖傳(檔首) 震：刪「不喪匕鬯」", SIG_TUAN, t_zhen, False),
+    ("彖傳(檔首) 革：已日→巳日＋註記", SIG_TUAN, t_ge, False),
+    ("彖傳(卦頁) 履：刪「利貞」", re.compile(r"(?s)^(?=.*<b>\s*履\s*</b>)(?=.*是以履虎尾)"), p_lv, False),
+    ("彖傳(卦頁) 坎：坎之時用→險之時用", _b("習坎"), p_kan, False),
+    ("彖傳(卦頁) 解：刪「義」", _b("解"), p_jie, False),
+    ("彖傳(卦頁) 革：刪「義」、信也→信之", _b("革"), p_ge2, False),
+    ("彖傳(卦頁) 小過：刪多餘「有」", _b("小過"), p_xg, False),
+    ("選用：統一用字（檔首彖頁）", SIG_TUAN, u_chars, True),
 ]
 
 
@@ -75,13 +152,15 @@ def main():
     ap.add_argument("src")
     ap.add_argument("dst", nargs="?")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--unify-chars", action="store_true", help="另外統一用字（預設關閉）")
     a = ap.parse_args()
     dst = a.dst or os.path.splitext(a.src)[0] + "_patched.epub"
     try:
         zin = zipfile.ZipFile(a.src)
     except Exception as e:
         sys.exit(f"無法開啟 epub：{e}")
-    hits = {n: 0 for n, _, _ in PATCHES}
+    active = [p for p in PATCHES if a.unify_chars or not p[3]]
+    hits = {p[0]: 0 for p in active}
     out = None if a.dry_run else zipfile.ZipFile(dst, "w")
     names = zin.namelist()
     for n in sorted(names, key=lambda x: (x != "mimetype", names.index(x))):
@@ -89,7 +168,7 @@ def main():
         if n.lower().endswith((".xhtml", ".html")):
             try:
                 s = data.decode("utf-8")
-                for name, sig, fn in PATCHES:
+                for name, sig, fn, _ in active:
                     if sig.search(s):
                         s, c = fn(s)
                         hits[name] += c
