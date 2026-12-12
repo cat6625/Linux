@@ -3,10 +3,13 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.1.0
+版本：1.2.0
 更新日期：2026-12-12
 
 修正指南（changelog）
+- v1.2.0 (2026-12-12) 依書影（識典嘉靖刻本、ctext 仿宋相台本）新增：
+  * 彖傳(檔首) 乾：保合太和 → 保合大和（加註記「一作「太」」）
+  * 彖傳(檔首／卦頁) 賁：刪「剛柔交錯，」（書影、易學網皆無）
 - v1.1.0 (2026-12-12) 新增彖傳修正：
   * 檔首彖傳頁：乾補「首出庶物，萬國咸寧」、屯「宜尋建侯」→「宜建侯」、離補「亨」、
     困「因而」→「困而」、震刪「不喪匕鬯」、革「已日」→「巳日」（加註記）
@@ -27,7 +30,7 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 """
 import argparse, os, re, sys, zipfile
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DATE = "2026-12-12"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
@@ -82,6 +85,20 @@ def t_qian(s):
     return sub(r"(保合[太大]和(?:〈[^〉]*〉)?，乃利貞。)(?!首出庶物)", r"\1首出庶物，萬國咸寧。", s, 1)
 
 
+def t_taihe(s):
+    pat = re.compile(r"保合太和")
+    if not pat.search(s):
+        return s, 0
+    s, about = ensure_style(s)
+    return pat.subn(lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
+
+
+def t_bi(s):
+    s, c1 = sub("[。，]剛柔交錯，天文也", "，天文也", s)      # 連同前面的標點，改接為「…有攸往，天文也」
+    s, c2 = sub("剛柔交錯，天文也", "天文也", s)
+    return s, c1 + c2
+
+
 def t_tun(s):
     return sub("宜尋建侯", "宜建侯", s)
 
@@ -133,6 +150,8 @@ PATCHES = [
     ("萃：補起首「亨」", _b("萃"), patch_cui, False),
     ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, False),
     ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, False),
+    ("彖傳(檔首) 乾：太和→大和＋註記", SIG_TUAN, t_taihe, False),
+    ("彖傳(檔首) 賁：刪「剛柔交錯」", SIG_TUAN, t_bi, False),
     ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, False),
     ("彖傳(檔首) 離：補「亨」", SIG_TUAN, t_li, False),
     ("彖傳(檔首) 困：因而→困而", SIG_TUAN, t_kun, False),
@@ -143,6 +162,7 @@ PATCHES = [
     ("彖傳(卦頁) 解：刪「義」", _b("解"), p_jie, False),
     ("彖傳(卦頁) 革：刪「義」、信也→信之", _b("革"), p_ge2, False),
     ("彖傳(卦頁) 小過：刪多餘「有」", _b("小過"), p_xg, False),
+    ("彖傳(卦頁) 賁：刪「剛柔交錯」", _b("賁"), t_bi, False),
     ("選用：統一用字（檔首彖頁）", SIG_TUAN, u_chars, True),
 ]
 
