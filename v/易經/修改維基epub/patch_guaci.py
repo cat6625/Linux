@@ -3,10 +3,15 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.2.0
-更新日期：2026-12-12
+版本：1.3.0
+更新日期：2026-12-13
 
 修正指南（changelog）
+- v1.3.0 (2026-12-13) 新增選用 --wangbi-chars（依 ctext《周易》全文搜尋，經文傳文用字）：
+  * 剝、巽：牀 → 床（ctext 搜尋「牀」0 筆、「床」9 筆）
+  * 觀六二：窺觀 → 闚觀（象傳「窺觀女貞」維持窺）
+  * 豐上六：窺其戶 → 闚其戶（經文與象傳）
+  * 姤初六：系于金柅 → 繫于金柅（經文與象傳）
 - v1.2.0 (2026-12-12) 依書影（識典嘉靖刻本、ctext 仿宋相台本）新增：
   * 彖傳(檔首) 乾：保合太和 → 保合大和（加註記「一作「太」」）
   * 彖傳(檔首／卦頁) 賁：刪「剛柔交錯，」（書影、易學網皆無）
@@ -27,11 +32,12 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
   python patch_guaci.py 周易_fixed.epub                  # 輸出 周易_fixed_patched.epub
   python patch_guaci.py 周易_fixed.epub out.epub --dry-run
   python patch_guaci.py 周易_fixed.epub --unify-chars    # 另外統一用字
+  python patch_guaci.py 周易_fixed.epub --wangbi-chars   # 依 ctext 套用床、闚、繫
 """
 import argparse, os, re, sys, zipfile
 
-VERSION = "1.2.0"
-DATE = "2026-12-12"
+VERSION = "1.3.0"
+DATE = "2026-12-13"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -132,6 +138,22 @@ def p_xg(s):    return sub("有飛鳥之象焉，有飛鳥遺之音", "有飛鳥
 
 
 # ── 選用：統一用字（--unify-chars）──
+def w_chuang(s):
+    return sub("牀", "床", s)
+
+
+def w_guan(s):
+    return sub("窺觀，利女貞", "闚觀，利女貞", s)
+
+
+def w_feng(s):
+    return sub("窺其戶", "闚其戶", s)
+
+
+def w_gou(s):
+    return sub("系于金柅", "繫于金柅", s)
+
+
 def u_chars(s):
     n = 0
     for a, b in [("無", "无"), ("説", "說"), ("徵", "征"), ("陞", "升"), ("撓", "橈"), ("掩", "揜"),
@@ -147,23 +169,28 @@ def _b(name): return re.compile(r"<b>\s*" + name + r"\s*</b>\s*：")
 
 # (名稱, 判斷頁面的簽名, 修正函式, 是否選用)
 PATCHES = [
-    ("萃：補起首「亨」", _b("萃"), patch_cui, False),
-    ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, False),
-    ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, False),
-    ("彖傳(檔首) 乾：太和→大和＋註記", SIG_TUAN, t_taihe, False),
-    ("彖傳(檔首) 賁：刪「剛柔交錯」", SIG_TUAN, t_bi, False),
-    ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, False),
-    ("彖傳(檔首) 離：補「亨」", SIG_TUAN, t_li, False),
-    ("彖傳(檔首) 困：因而→困而", SIG_TUAN, t_kun, False),
-    ("彖傳(檔首) 震：刪「不喪匕鬯」", SIG_TUAN, t_zhen, False),
-    ("彖傳(檔首) 革：已日→巳日＋註記", SIG_TUAN, t_ge, False),
-    ("彖傳(卦頁) 履：刪「利貞」", re.compile(r"(?s)^(?=.*<b>\s*履\s*</b>)(?=.*是以履虎尾)"), p_lv, False),
-    ("彖傳(卦頁) 坎：坎之時用→險之時用", _b("習坎"), p_kan, False),
-    ("彖傳(卦頁) 解：刪「義」", _b("解"), p_jie, False),
-    ("彖傳(卦頁) 革：刪「義」、信也→信之", _b("革"), p_ge2, False),
-    ("彖傳(卦頁) 小過：刪多餘「有」", _b("小過"), p_xg, False),
-    ("彖傳(卦頁) 賁：刪「剛柔交錯」", _b("賁"), t_bi, False),
-    ("選用：統一用字（檔首彖頁）", SIG_TUAN, u_chars, True),
+    ("萃：補起首「亨」", _b("萃"), patch_cui, ""),
+    ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, ""),
+    ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, ""),
+    ("彖傳(檔首) 乾：太和→大和＋註記", SIG_TUAN, t_taihe, ""),
+    ("彖傳(檔首) 賁：刪「剛柔交錯」", SIG_TUAN, t_bi, ""),
+    ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, ""),
+    ("彖傳(檔首) 離：補「亨」", SIG_TUAN, t_li, ""),
+    ("彖傳(檔首) 困：因而→困而", SIG_TUAN, t_kun, ""),
+    ("彖傳(檔首) 震：刪「不喪匕鬯」", SIG_TUAN, t_zhen, ""),
+    ("彖傳(檔首) 革：已日→巳日＋註記", SIG_TUAN, t_ge, ""),
+    ("彖傳(卦頁) 履：刪「利貞」", re.compile(r"(?s)^(?=.*<b>\s*履\s*</b>)(?=.*是以履虎尾)"), p_lv, ""),
+    ("彖傳(卦頁) 坎：坎之時用→險之時用", _b("習坎"), p_kan, ""),
+    ("彖傳(卦頁) 解：刪「義」", _b("解"), p_jie, ""),
+    ("彖傳(卦頁) 革：刪「義」、信也→信之", _b("革"), p_ge2, ""),
+    ("彖傳(卦頁) 小過：刪多餘「有」", _b("小過"), p_xg, ""),
+    ("彖傳(卦頁) 賁：刪「剛柔交錯」", _b("賁"), t_bi, ""),
+    ("選用：統一用字（檔首彖頁）", SIG_TUAN, u_chars, "unify"),
+    ("選用 剝：牀→床", _b("剝"), w_chuang, "wangbi"),
+    ("選用 巽：牀→床", _b("巽"), w_chuang, "wangbi"),
+    ("選用 觀六二：窺觀→闚觀", _b("觀"), w_guan, "wangbi"),
+    ("選用 豐上六：窺其戶→闚其戶", _b("豐"), w_feng, "wangbi"),
+    ("選用 姤初六：系于→繫于", _b("姤"), w_gou, "wangbi"),
 ]
 
 
@@ -173,13 +200,14 @@ def main():
     ap.add_argument("dst", nargs="?")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--unify-chars", action="store_true", help="另外統一用字（預設關閉）")
+    ap.add_argument("--wangbi-chars", action="store_true", help="依 ctext 套用經傳用字：床、闚、繫（預設關閉）")
     a = ap.parse_args()
     dst = a.dst or os.path.splitext(a.src)[0] + "_patched.epub"
     try:
         zin = zipfile.ZipFile(a.src)
     except Exception as e:
         sys.exit(f"無法開啟 epub：{e}")
-    active = [p for p in PATCHES if a.unify_chars or not p[3]]
+    active = [p for p in PATCHES if not p[3] or (p[3] == "unify" and a.unify_chars) or (p[3] == "wangbi" and a.wangbi_chars)]
     hits = {p[0]: 0 for p in active}
     out = None if a.dry_run else zipfile.ZipFile(dst, "w")
     names = zin.namelist()
