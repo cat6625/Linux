@@ -3,10 +3,18 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.4.0
-更新日期：2026-12-14
+版本：1.5.0
+更新日期：2026-12-15
 
 修正指南（changelog）
+- v1.5.0 (2026-12-15) 繫辭上依王弼注疏本重排，並依 ctext《周易正義》書影修正用字：
+  * 繫辭上：章節重排為注疏本 12 章（天一地二移到第十章、大衍之數與「天數五」對調、
+    「子曰：知變化之道者」併入第九章、「自天祐之」移入第十一章…）；有字元數自我檢查，不符就不動
+  * 繫辭下：刪朱熹增補的「其遇不同」（書影無）；三材→三才（書影）
+  * 說卦：補「為作足」、敷→旉、大涂→大塗（書影）
+  * 序卦：而后→而後（書影）；雜卦：小人道消→小人道憂（書影）
+  * 睽上九：負涂→負塗（書影）
+  * 撤回：--wangbi-chars 的「牀→床」（剝、巽）。書影剝初六、六二經文與小象都作「牀」
 - v1.4.0 (2026-12-14) 繫辭傳用字修正（依 ctext《周易正義》書影與易學網）：
   * 預設套用的錯字：繫辭上 相荡→相盪、遂成天下之文→天地之文、聦明→聰明、補「繫辭焉以盡其言」的「焉」；
     繫辭下 見耶→見邪、履校→屨校、不利近者→不利遠者、其要無咎→无咎、恒→恆、不没→不設
@@ -40,10 +48,11 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
   python patch_guaci.py 周易_fixed.epub --unify-chars    # 另外統一用字
   python patch_guaci.py 周易_fixed.epub --wangbi-chars   # 依 ctext 套用床、闚、繫
 """
-import argparse, os, re, sys, zipfile
+import argparse, html, os, re, sys, zipfile
+from collections import Counter
 
-VERSION = "1.4.0"
-DATE = "2026-12-14"
+VERSION = "1.5.0"
+DATE = "2026-12-15"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -144,10 +153,6 @@ def p_xg(s):    return sub("有飛鳥之象焉，有飛鳥遺之音", "有飛鳥
 
 
 # ── 選用：統一用字（--unify-chars）──
-def w_chuang(s):
-    return sub("牀", "床", s)
-
-
 def w_guan(s):
     return sub("窺觀", "闚觀", s)
 
@@ -196,9 +201,139 @@ def u_chars(s):
     return s, n
 
 
+# ── 繫辭上：依王弼注疏本重排（12 章）──
+RE_HN = re.compile(r"<h([1-6])\b[^>]*>(.*?)</h\1>", re.S)
+RE_PN = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S)
+RE_TG = re.compile(r"<[^>]+>")
+CN = "一二三四五六七八九十"
+KUAI = "子曰：「知變化之道者，其知神之所為乎！」"
+
+
+def _t(inner):
+    return re.sub(r"^[「『“\s]+", "", html.unescape(RE_TG.sub("", inner)))
+
+
+def _tn(x):
+    """去標點後的段首文字，比對錨點用（不受標點差異影響）"""
+    return re.sub(r"[，、：；。！？「」『』“”]", "", _t(x))
+
+
+def _cn(n):
+    return CN[n - 1] if n <= 10 else "十" + CN[n - 11]
+
+
+# 要切開的位置（在段落內、該字串之前切）
+SPLITS = ["精氣為物，遊魂為變", "顯諸仁，藏諸用", "天數五，地數五", "大衍之數五十，", "是故易有太極"]
+# 注疏本每章第一段的開頭
+CH_START = ["天尊地卑", "聖人設卦觀象", "彖者言乎象者", "精氣為物", "顯諸仁", "聖人有以見天下之賾",
+            "初六", "大衍之數", "子曰：「知變化", "天一地二", "是故易有太極", "子曰：「書不盡言"]
+
+
+def x_up_order(s):
+    heads = [m for m in RE_HN.finditer(s) if re.fullmatch(r"第[一二三四五六七八九十]+章", _t(m.group(2)).strip())]
+    if len(heads) != 12:
+        return s, 0
+    body_start = heads[0].start()
+    paras = list(RE_PN.finditer(s, body_start))
+    if not paras:
+        return s, 0
+    body_end = paras[-1].end()
+    orig = [m.group(1) for m in paras]
+    inner = list(orig)
+    ptag = re.match(r"<p\b[^>]*>", paras[0].group(0)).group(0)
+    # 1. 依錨點切段
+    for a in SPLITS:
+        for i, x in enumerate(inner):
+            k = x.find(a)
+            if k > 0:
+                inner[i:i + 1] = [x[:k], x[k:]]
+                break
+    # 2. 「子曰：知變化之道者」搬到「易有聖人之道四焉」段首；引號補在「尚其占。」後
+    for i, x in enumerate(inner):
+        if x.rstrip().endswith(KUAI):
+            inner[i] = x.rstrip()[: -len(KUAI)]
+            break
+    else:
+        return s, 0
+    for i, x in enumerate(inner):
+        if _tn(x).startswith("易有聖人之道四焉以言者") and "以卜筮者尚其占。" in x:
+            inner[i] = KUAI[:-1] + x.replace("以卜筮者尚其占。", "以卜筮者尚其占。」", 1)
+            break
+    else:
+        return s, 0
+    # 3. 重排：「大衍之數」「天數五」放到「天一地二」前面；「天一地二」移到第九章（易有聖人之道…）之後
+    def find(prefix):
+        r = [i for i, x in enumerate(inner) if _tn(x).startswith(_tn(prefix))]
+        return r[0] if len(r) == 1 else None
+    a1, a2, a3, a4 = find("天一地二"), find("天數五"), find("大衍之數"), find("乾之策")
+    j0, k1 = find("子曰：「知變化"), find("子曰：「夫易，何為者也")
+    if None in (a1, a2, a3, a4, j0, k1) or not (a1 < a2 < a3 < a4 < j0 < k1):
+        return s, 0
+    seq = list(range(len(inner)))
+    order = [i for i in seq if i < a1] + [a3, a2, a4] + [i for i in seq if j0 <= i < k1] + [a1] + [i for i in seq if i >= k1]
+    if sorted(order) != seq:
+        return s, 0
+    new = [inner[i] for i in order]
+    # 4. 依 CH_START 分章
+    op = re.match(r"<h[1-6]\b[^>]*>", heads[0].group(0)).group(0)
+    cl = "</h" + heads[0].group(1) + ">"
+    out, nxt = [], 0
+    for x in new:
+        if nxt < 12 and _tn(x).startswith(_tn(CH_START[nxt])):
+            nxt += 1
+            title = "第" + _cn(nxt) + "章"
+            out.append(re.sub(r'\bid="[^"]*"', f'id="{title}"', op) + title + cl)
+        if nxt == 0:
+            return s, 0
+        out.append(ptag + x + "</p>")
+    if nxt != 12:
+        return s, 0
+    # 5. 自我檢查：字元（不含空白）必須與原本完全相同
+    def chars(lst):
+        return Counter(re.sub(r"\s", "", _t_all("".join(lst))))
+    if chars(orig) != chars(new):
+        return s, 0
+    return s[:body_start] + "\n".join(out) + s[body_end:], 1
+
+
+def _t_all(x):
+    return html.unescape(RE_TG.sub("", x))
+
+
+def x_down_yu(s):
+    return re.subn(r"其遇不同[：:，]?", "", s)
+
+
+def x_down_cai(s):
+    return re.subn("三材", "三才", s)
+
+
+def x_shuo(s):
+    n = 0
+    s, c = re.subn(r"為馵足([，、])為的顙", r"為馵足\1為作足\1為的顙", s); n += c
+    s, c = re.subn("為敷", "為旉", s); n += c
+    s, c = re.subn("大涂", "大塗", s); n += c
+    return s, n
+
+
+def x_xu(s):
+    return re.subn("而后", "而後", s)
+
+
+def x_za(s):
+    return re.subn(r"(君子道長，小人道)消(也)", r"\1憂\2", s, count=1)
+
+
+def p_kui(s):
+    return re.subn("見豕負涂", "見豕負塗", s)
+
+
 SIG_XU = re.compile(r"(?s)^(?=.*天尊地卑)(?=.*大衍之數)")                    # 繫辭上
 SIG_XD = re.compile(r"(?s)^(?=.*八卦成列)(?=.*憧憧往來)")                     # 繫辭下
 SIG_TUAN = re.compile(r"(?s)^(?=.*大哉乾元)(?=.*湯武革命)")        # 檔首彖頁
+SIG_SG = re.compile(r"(?s)^(?=.*天地定位，山澤通氣)(?=.*帝出乎震)")                  # 說卦
+SIG_XUG = re.compile(r"(?s)^(?=.*盈天地之間者，唯萬物)(?=.*夫婦之道，不可以不久也)")  # 序卦
+SIG_ZA = re.compile(r"(?s)^(?=.*或與或求)(?=.*君子道長)")                           # 雜卦
 def _b(name): return re.compile(r"<b>\s*" + name + r"\s*</b>\s*：")
 
 # (名稱, 判斷頁面的簽名, 修正函式, 是否選用)
@@ -222,9 +357,14 @@ PATCHES = [
     ("選用：統一用字（檔首彖頁）", SIG_TUAN, u_chars, "unify"),
     ("繫辭上：荡→盪、天地之文、聰明、補焉", SIG_XU, x_up, ""),
     ("繫辭下：邪、屨校、遠者、无咎、恆、設", SIG_XD, x_down, ""),
+    ("繫辭上：依王弼注疏本重排為 12 章", SIG_XU, x_up_order, ""),
+    ("繫辭下：刪朱熹增補「其遇不同」", SIG_XD, x_down_yu, ""),
+    ("繫辭下：三材→三才（書影）", SIG_XD, x_down_cai, ""),
+    ("說卦：補「為作足」、敷→旉、大涂→大塗（書影）", SIG_SG, x_shuo, ""),
+    ("序卦：而后→而後（書影）", SIG_XUG, x_xu, ""),
+    ("雜卦：小人道消→小人道憂（書影）", SIG_ZA, x_za, ""),
+    ("睽上九：負涂→負塗（書影）", _b("睽"), p_kui, ""),
     ("選用 繫辭下：斵、椁、耦、塗、慙、辯／辨", SIG_XD, xw_down, "wangbi"),
-    ("選用 剝：牀→床", _b("剝"), w_chuang, "wangbi"),
-    ("選用 巽：牀→床", _b("巽"), w_chuang, "wangbi"),
     ("選用 觀六二：窺觀→闚觀（經文與象傳）", _b("觀"), w_guan, "wangbi"),
     ("選用 豐上六：窺其戶→闚其戶", _b("豐"), w_feng, "wangbi"),
     ("選用 姤初六：系于→繫于", _b("姤"), w_gou, "wangbi"),
