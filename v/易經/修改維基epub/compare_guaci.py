@@ -3,10 +3,11 @@
 """
 compare_guaci.py — 《周易》六十四卦卦辭／彖傳：epub 與參照稿（王弼整理版）嚴格比對
 
-版本：1.1.1
+版本：1.1.2
 更新日期：2026-12-15
 
 修正指南（changelog）
+- v1.1.2 (2026-12-15) 卦名後接註記（如恒卦「恒〔註:一作「恆」〕」）也能抓到卦辭
 - v1.1.1 (2026-12-15) epub 卦名改用底本字「恒」：ALIAS 恒→恆（對應參照稿），異體字表加 恆/恒
 - v1.1.0 (2026-12-12) 新增彖傳比對（--section tuan）：
   * 彖傳來源可選 sec（檔首「彖」頁，各卦 ## 標題下）、page（各卦頁「彖曰」）、both
@@ -34,7 +35,7 @@ compare_guaci.py — 《周易》六十四卦卦辭／彖傳：epub 與參照稿
 """
 import argparse, csv, difflib, html, os, re, sys, zipfile
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 DATE = "2026-12-15"
 
 SHARED = ("履", "同人", "否", "艮")                      # 卦名兼作卦辭首字
@@ -90,9 +91,9 @@ def scan_gua(lines, names):
                 break
             buf.append(nl)
         body = " ".join(buf).strip()
-        m = re.match(r"^([^：]{1,3})：(.*)$", body)
+        m = re.match(r"^([^：〔]{1,3})(〔註:[^〕]*〕)?：(.*)$", body)
         if m:
-            name, body = m.group(1), m.group(2)
+            name, body = m.group(1), (m.group(2) or "") + m.group(3)
         else:
             name = next((k for k in sorted(names, key=len, reverse=True) if body.startswith(k)), None)
         if name:
