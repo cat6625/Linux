@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build_zhouyi_epub.sh — 一次跑完《周易》epub 的修復流程與驗證
-# 版本：1.0.0　更新日期：2026-12-13
+# 版本：1.0.1　更新日期：2026-12-15
 # 用法：bash build_zhouyi_epub.sh [周易.epub] [卦辭整理稿.md] [彖傳整理稿.md]
 set -euo pipefail
 
