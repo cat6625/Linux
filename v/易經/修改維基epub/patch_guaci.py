@@ -3,10 +3,18 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.5.0
+版本：1.6.0
 更新日期：2026-12-15
 
 修正指南（changelog）
+- v1.6.0 (2026-12-15) 改成底本（武英殿《周易正義》）用字：
+  * 恆→恒（全書文字節點；序卦、彖、象、繫辭、卦名…）；恒卦卦辭的卦名加註「一作「恆」」；
+    撤回 v1.4.0 繫辭下的「恒→恆」
+  * 異文互換（書影確認，預設套用）：大有九四 尫→彭（一作「尫」）、小畜上九 得→德（一作「得」）、
+    恒上六 震→振（一作「震」）
+  * 新增 --base-chars：其餘「一作」註記改成底本用字（依易學網，尚無書影，共 30 處）
+  * 序卦：「受之既濟」補「以」（書影）
+  * 繫辭下：慚→慙、殊途→殊塗、德之辨→德之辯、辨是與非→辯是與非 改為預設套用（書影確認）
 - v1.5.0 (2026-12-15) 繫辭上依王弼注疏本重排，並依 ctext《周易正義》書影修正用字：
   * 繫辭上：章節重排為注疏本 12 章（天一地二移到第十章、大衍之數與「天數五」對調、
     「子曰：知變化之道者」併入第九章、「自天祐之」移入第十一章…）；有字元數自我檢查，不符就不動
@@ -51,7 +59,7 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DATE = "2026-12-15"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
@@ -176,7 +184,7 @@ def x_up(s):
 def x_down(s):
     n = 0
     for a, b in [("見耶", "見邪"), ("履校滅趾", "屨校滅趾"), ("不利近者", "不利遠者"), ("其要無咎", "其要无咎"),
-                 ("恒", "恆"), ("不没", "不設")]:
+                 ("不没", "不設")]:
         s, c = re.subn(a, b, s)
         n += c
     return s, n
@@ -184,8 +192,17 @@ def x_down(s):
 
 def xw_down(s):
     n = 0
-    for a, b in [("斲木", "斵木"), ("棺槨", "棺椁"), ("陰卦偶", "陰卦耦"), ("殊途", "殊塗"), ("辭慚", "辭慙"),
-                 ("辨物正言", "辯物正言"), ("德之辨也", "德之辯也"), ("井，以辯義", "井，以辨義"), ("辨是與非", "辯是與非")]:
+    for a, b in [("斲木", "斵木"), ("棺槨", "棺椁"), ("陰卦偶", "陰卦耦"),
+                 ("辨物正言", "辯物正言"), ("井，以辯義", "井，以辨義")]:
+        s, c = re.subn(a, b, s)
+        n += c
+    return s, n
+
+
+def x_down_conf(s):
+    """書影確認：慙、殊塗、德之辯、辯是與非"""
+    n = 0
+    for a, b in [("殊途", "殊塗"), ("辭慚", "辭慙"), ("德之辨也", "德之辯也"), ("辨是與非", "辯是與非")]:
         s, c = re.subn(a, b, s)
         n += c
     return s, n
@@ -328,6 +345,59 @@ def p_kui(s):
     return re.subn("見豕負涂", "見豕負塗", s)
 
 
+# ── 恆→恒、異文互換 ──
+def g_heng(s):
+    keep = "一作「恆」"
+    s = s.replace(keep, "\x00")
+    n = [0]
+
+    def f(m):
+        n[0] += m.group(1).count("恆")
+        return ">" + m.group(1).replace("恆", "恒") + "<"
+    s = re.sub(r">([^<>]*)<", f, s)
+    return s.replace("\x00", keep), n[0]
+
+
+def t_heng(s):
+    pat = re.compile(r"(<b>\s*)恒(\s*</b>\s*：)")
+    if not pat.search(s):
+        return s, 0
+    s, about = ensure_style(s)
+    return pat.subn(lambda m: m.group(1) + tip("恒", "一作「恆」", about) + m.group(2), s, count=1)
+
+
+def swap(old, oldnote, new, newnote):
+    """把「old＋一作「oldnote」」換成「new＋一作「newnote」」（只動註記結構）"""
+    pat = re.compile(r'(<span\b[^>]*\bvariant-text\b[^>]*>)' + re.escape(old)
+                     + r'(\s*<span\b[^>]*\bvariant-tooltip\b[^>]*>)一作「' + re.escape(oldnote) + r'」')
+    return lambda s: pat.subn(lambda m: m.group(1) + new + m.group(2) + "一作「" + newnote + "」", s)
+
+
+def x_xu_yi(s):
+    return re.subn(r"受之((?:<[^>]+>)*既濟)", r"受之以\1", s)
+
+
+# 書影確認（預設）
+SWAP_CONF = [("大有", "尫", "彭", "彭", "尫"), ("小畜", "得", "德", "德", "得"), ("恒", "震", "振", "振", "震")]
+# 依易學網（尚無書影）→ --base-chars
+SWAP_BASE = [
+    ("大有", "轝", "車", "車", "轝"), ("大有", "佑", "右", "祐", "佑、右"),
+    ("大壯", "轝", "輿", "輿", "轝"), ("大壯", "腹", "輹", "輹", "腹"),
+    ("小畜", "車", "輿", "輿", "車"), ("小畜", "輹", "輻", "輻", "輹"),
+    ("大畜", "告", "牿", "牿", "告"), ("睽", "𧤊", "掣", "掣", "𧤊"),
+    ("中孚", "既", "几、幾", "幾", "既、几"), ("損", "祀", "已", "已", "祀"),
+    ("同人", "庸", "墉", "墉", "庸"), ("離", "差", "嗟", "嗟", "差"),
+    ("噬嗑", "昔", "臘", "腊", "昔、臘"), ("鼎", "刑", "形", "形", "刑"),
+    ("升", "享", "亨", "亨", "享"), ("困", "荼荼", "徐徐", "徐徐", "荼荼"),
+    ("困", "轝", "車", "車", "轝"), ("解", "惟", "維", "維", "惟"),
+    ("習坎", "禔", "祗", "祇", "禔、祗"),
+    ("習坎", "尊酒簋，貳用缶。内約自牖", "樽酒簋貳，用缶，納約自牖", "樽酒，簋貳，用缶。納約自牖", "尊酒簋，貳用缶。内約自牖"),
+    ("旅", "僮", "童", "童", "僮"), ("艮", "裂", "列", "列", "裂"), ("艮", "閽", "薰", "薰", "閽"),
+    ("艮", "孚", "序", "序", "孚"), ("否", "包", "苞", "苞", "包"), ("萃", "資", "咨", "咨", "資"),
+    ("晉", "矢", "失", "失", "矢"), ("豫", "戠", "簪", "簪", "戠"), ("比", "敺", "驅", "驅", "敺"),
+    ("剝", "德車", "得輿", "得輿", "德車"),
+]
+
 SIG_XU = re.compile(r"(?s)^(?=.*天尊地卑)(?=.*大衍之數)")                    # 繫辭上
 SIG_XD = re.compile(r"(?s)^(?=.*八卦成列)(?=.*憧憧往來)")                     # 繫辭下
 SIG_TUAN = re.compile(r"(?s)^(?=.*大哉乾元)(?=.*湯武革命)")        # 檔首彖頁
@@ -364,11 +434,21 @@ PATCHES = [
     ("序卦：而后→而後（書影）", SIG_XUG, x_xu, ""),
     ("雜卦：小人道消→小人道憂（書影）", SIG_ZA, x_za, ""),
     ("睽上九：負涂→負塗（書影）", _b("睽"), p_kui, ""),
-    ("選用 繫辭下：斵、椁、耦、塗、慙、辯／辨", SIG_XD, xw_down, "wangbi"),
+    ("全書：恆→恒", re.compile(""), g_heng, ""),
+    ("恒卦卦辭：卦名加註「一作「恆」」", _b("恒"), t_heng, ""),
+    ("序卦：受之既濟→受之以既濟（書影）", SIG_XUG, x_xu_yi, ""),
+    ("繫辭下：殊塗、慙、德之辯、辯是與非（書影）", SIG_XD, x_down_conf, ""),
+    ("選用 繫辭下：斵、椁、耦、辯物正言、以辨義", SIG_XD, xw_down, "wangbi"),
     ("選用 觀六二：窺觀→闚觀（經文與象傳）", _b("觀"), w_guan, "wangbi"),
     ("選用 豐上六：窺其戶→闚其戶", _b("豐"), w_feng, "wangbi"),
     ("選用 姤初六：系于→繫于", _b("姤"), w_gou, "wangbi"),
 ]
+
+
+for _nm, _o, _on, _nw, _nn in SWAP_CONF:
+    PATCHES.append((f"異文互換 {_nm}：{_o}→{_nw}（書影）", re.compile("第三十二卦") if _nm == "恒" else _b(_nm), swap(_o, _on, _nw, _nn), ""))
+for _nm, _o, _on, _nw, _nn in SWAP_BASE:
+    PATCHES.append((f"底本用字 {_nm}：{_o[:6]}→{_nw[:6]}（易學網）", _b(_nm), swap(_o, _on, _nw, _nn), "base"))
 
 
 def main():
@@ -377,6 +457,7 @@ def main():
     ap.add_argument("dst", nargs="?")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--unify-chars", action="store_true", help="另外統一用字（預設關閉）")
+    ap.add_argument("--base-chars", action="store_true", help="「一作」註記改成底本用字（依易學網，尚無書影；預設關閉）")
     ap.add_argument("--wangbi-chars", action="store_true", help="依 ctext 套用經傳用字：床、闚、繫（預設關閉）")
     a = ap.parse_args()
     dst = a.dst or os.path.splitext(a.src)[0] + "_patched.epub"
@@ -384,7 +465,7 @@ def main():
         zin = zipfile.ZipFile(a.src)
     except Exception as e:
         sys.exit(f"無法開啟 epub：{e}")
-    active = [p for p in PATCHES if not p[3] or (p[3] == "unify" and a.unify_chars) or (p[3] == "wangbi" and a.wangbi_chars)]
+    active = [p for p in PATCHES if not p[3] or (p[3] == "unify" and a.unify_chars) or (p[3] == "wangbi" and a.wangbi_chars) or (p[3] == "base" and a.base_chars)]
     hits = {p[0]: 0 for p in active}
     out = None if a.dry_run else zipfile.ZipFile(dst, "w")
     names = zin.namelist()
