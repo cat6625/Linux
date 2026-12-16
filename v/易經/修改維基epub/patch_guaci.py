@@ -3,10 +3,14 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.7.2
-更新日期：2026-12-15
+版本：1.7.3
+更新日期：2026-12-16
 
 修正指南（changelog）
+- v1.7.3 (2026-12-16)
+  * 彖傳乾「保合大和」：把 Wikisource 的 <small>〈一作太和〉</small> 改成滑鼠懸浮註記（variant-text）
+  * 豐上六：觌→覿（簡體殘留）
+  * 目錄（toc.ncx / nav.xhtml）：雜卦之後補上遺漏的乾卦 navPoint
 - v1.7.2 (2026-12-15) 繫辭下「辨物，正言」（原文有逗號）→「辯物，正言」
 - v1.7.1 (2026-12-15) 書影確認 繫辭下用字，併入預設；修正兩個簽名：
   * 斲→斵、槨→椁、偶→耦、辨物正言→辯物正言 由 --wangbi-chars 移入預設（書影確認）
@@ -69,8 +73,8 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.7.2"
-DATE = "2026-12-15"
+VERSION = "1.7.3"
+DATE = "2026-12-16"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -125,11 +129,26 @@ def t_qian(s):
 
 
 def t_taihe(s):
+    """把「保合太和」改成「保合大（一作「太」）和」；
+    也把 Wikisource 既有的 <small>〈一作太和〉</small> 轉成同樣的懸浮註記。"""
+    n = 0
+    # 1. 已有 <small>…一作太和…</small>（含透明〈〉）→ 改成 tip 風格
+    pat_small = re.compile(
+        r'保合大和<small\b[^>]*>.*?</small>',
+        re.S)
+    if pat_small.search(s):
+        s, about = ensure_style(s)
+        s, c = pat_small.subn(
+            lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
+        n += c
+    # 2. 純「保合太和」→ 改成 tip
     pat = re.compile(r"保合太和")
-    if not pat.search(s):
-        return s, 0
-    s, about = ensure_style(s)
-    return pat.subn(lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
+    if pat.search(s):
+        s, about = ensure_style(s)
+        s, c = pat.subn(
+            lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
+        n += c
+    return s, n
 
 
 def t_bi(s):
@@ -349,6 +368,64 @@ def p_kui(s):
     return re.subn("見豕負涂", "見豕負塗", s)
 
 
+def p_feng_di(s):
+    """豐上六：簡體「觌」→「覿」"""
+    return re.subn(r"不觌", "不覿", s)
+
+
+def fix_toc_qian(s):
+    """目錄在雜卦之後補上遺漏的乾卦 navPoint（toc.ncx 或 nav.xhtml）。"""
+    if re.search(r'c10_zhou_yi_qian\.xhtml', s):
+        return s, 0
+
+    # NCX：雜卦 navPoint 結束後直接接夬
+    pat_ncx = re.compile(
+        r'(<navPoint\b[^>]*id="c9_zhou_yi_za_gua"[^>]*>.*?</navPoint>)'
+        r'(\s*)'
+        r'(<navPoint\b[^>]*id="c11_zhou_yi_guai"[^>]*>)',
+        re.S)
+    m = pat_ncx.search(s)
+    if m:
+        # 取雜卦 playOrder，乾 = 雜卦 + 1
+        m_po = re.search(r'playOrder="(\d+)"', m.group(1))
+        po = int(m_po.group(1)) + 1 if m_po else 12
+        qian_np = (
+            f'<navPoint id="c10_zhou_yi_qian" playOrder="{po}">'
+            f'<navLabel><text>乾</text></navLabel>'
+            f'<content src="c10_zhou_yi_qian.xhtml" /></navPoint>'
+        )
+        # 插入乾，並把夬及之後所有 playOrder >= po 的全部 +1
+        s2 = s[:m.start()] + m.group(1) + m.group(2) + qian_np + m.group(2) + m.group(3) + s[m.end():]
+        # 從夬開始往後 bump
+        idx = s2.find('id="c11_zhou_yi_guai"')
+        if idx >= 0:
+            head, rest = s2[:idx], s2[idx:]
+            def inc(mo):
+                n = int(mo.group(1))
+                if n >= po:
+                    return f'playOrder="{n + 1}"'
+                return mo.group(0)
+            rest = re.sub(r'playOrder="(\d+)"', inc, rest)
+            s2 = head + rest
+        return s2, 1
+
+    # EPUB3 nav.xhtml
+    pat_nav = re.compile(
+        r'(<li\b[^>]*>\s*<a\b[^>]*href="[^"]*c9_zhou_yi_za_gua\.xhtml"[^>]*>.*?</a>\s*</li>)'
+        r'(\s*)'
+        r'(<li\b[^>]*>\s*<a\b[^>]*href="[^"]*c11_zhou_yi_guai\.xhtml"[^>]*>)',
+        re.S)
+    m = pat_nav.search(s)
+    if m:
+        insert = (
+            m.group(1) + m.group(2) +
+            '<li><a href="c10_zhou_yi_qian.xhtml">乾</a></li>' +
+            m.group(2)
+        )
+        return pat_nav.sub(insert + r'\3', s, count=1), 1
+    return s, 0
+
+
 # ── 恆→恒、異文互換 ──
 def g_heng(s):
     keep = "一作「恆」"
@@ -424,7 +501,9 @@ PATCHES = [
     ("萃：補起首「亨」", _b("萃"), patch_cui, ""),
     ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, ""),
     ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, ""),
-    ("彖傳(檔首) 乾：太和→大和＋註記", SIG_TUAN, t_taihe, ""),
+    ("彖傳 乾：太和→大和＋懸浮註記（或轉換既有<small>）", re.compile(r"保合[太大]和"), t_taihe, ""),
+    ("豐上六：觌→覿（簡體殘留）", _b("豐"), p_feng_di, ""),
+    ("目錄：雜卦後補乾卦", re.compile(r"c9_zhou_yi_za_gua"), fix_toc_qian, ""),
     ("彖傳(檔首) 賁：刪「剛柔交錯」", SIG_TUAN, t_bi, ""),
     ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, ""),
     ("彖傳(檔首) 離：補「亨」", SIG_TUAN, t_li, ""),
@@ -484,7 +563,7 @@ def main():
     names = zin.namelist()
     for n in sorted(names, key=lambda x: (x != "mimetype", names.index(x))):
         data = zin.read(n)
-        if n.lower().endswith((".xhtml", ".html")):
+        if n.lower().endswith((".xhtml", ".html", ".ncx")):
             try:
                 s = data.decode("utf-8")
                 for name, sig, fn, _ in active:
