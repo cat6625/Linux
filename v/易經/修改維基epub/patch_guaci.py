@@ -3,10 +3,19 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.7.3
-更新日期：2026-12-16
+版本：1.7.4
+更新日期：2026-12-17
 
 修正指南（changelog）
+- v1.7.4 (2026-12-17) 依武英殿本《周易正義》書影（ctext）新增，並強化 v1.7.3：
+  * 大畜九三：「利艱貞，吉。日閑輿衛」→「利艱貞。曰閑輿衛」（書影無「吉」，作「曰」）
+  * 渙初六：「用拯馬壯，吉，悔亡」→「用拯馬壯，吉」（書影無「悔亡」）
+  * 乾文言九三（卦頁）：「可與言幾也」→「可與幾也」（書影無「言」；校詁版不動）
+  * 繫辭下：「蓋取諸周易/夬」→「蓋取諸夬」（維基連結殘留；書影作「夬」）
+  * 豐上六：觌→覿，改成「只改文字節點」並以「觌」本身當簽名（不再依賴卦頁標記）
+  * 卦頁小象：愿→願（渙九二、中孚九二、漸九五；與小象頁一致，渙、中孚書影作「願」）；坎六四小象 济→際
+  * 目錄補乾卦：改成「複製雜卦那一筆再改字」，不依賴 navPoint 的 id 命名；順延後面的 playOrder
+  * 損初九「已事遄往」經核對書影（音義「已音以」）維持「已」；ctext 文字稿作「巳」不採
 - v1.7.3 (2026-12-16)
   * 彖傳乾「保合大和」：把 Wikisource 的 <small>〈一作太和〉</small> 改成滑鼠懸浮註記（variant-text）
   * 豐上六：觌→覿（簡體殘留）
@@ -73,8 +82,8 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.7.3"
-DATE = "2026-12-16"
+VERSION = "1.7.4"
+DATE = "2026-12-17"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -368,61 +377,91 @@ def p_kui(s):
     return re.subn("見豕負涂", "見豕負塗", s)
 
 
+def _node_sub(s, pairs):
+    """只改文字節點（> … <），不動標籤與屬性；回傳 (新字串, 取代次數)。"""
+    n = [0]
+
+    def f(m):
+        t = m.group(1)
+        for x, y in pairs:
+            c = t.count(x)
+            if c:
+                t = t.replace(x, y)
+                n[0] += c
+        return ">" + t + "<"
+    return re.sub(r">([^<>]*)<", f, s), n[0]
+
+
 def p_feng_di(s):
-    """豐上六：簡體「觌」→「覿」"""
-    return re.subn(r"不觌", "不覿", s)
+    """豐上六：簡體「觌」→「覿」（書影作覿）"""
+    return _node_sub(s, [("觌", "覿")])
+
+
+def p_dachu(s):
+    """大畜九三：書影作「利艱貞曰閑輿衛」，無「吉」，「曰」非「日」"""
+    return _node_sub(s, [("利艱貞，吉。日閑輿衛", "利艱貞。曰閑輿衛")])
+
+
+def p_huan(s):
+    """渙初六：書影作「用拯馬壯吉」，無「悔亡」"""
+    return _node_sub(s, [("用拯馬壯，吉，悔亡", "用拯馬壯，吉")])
+
+
+def p_qian_yan(s):
+    """乾文言九三：書影作「可與幾也」，無「言」；「校詁版」(另一版本) 之後不動"""
+    k = s.find("校詁版")
+    head, tail = (s, "") if k < 0 else (s[:k], s[k:])
+    head, n = _node_sub(head, [("可與言幾也", "可與幾也")])
+    return head + tail, n
+
+
+def x_down_xia(s):
+    """繫辭下：維基連結殘留「周易/夬」→「夬」"""
+    return _node_sub(s, [("周易/夬", "夬")])
+
+
+def p_yuan(s):
+    """卦頁小象 愿→願（與小象頁一致）"""
+    return _node_sub(s, [("愿", "願")])
+
+
+def p_kan_ji(s):
+    """坎六四小象 济→際（簡體殘留）"""
+    return _node_sub(s, [("剛柔济也", "剛柔際也")])
 
 
 def fix_toc_qian(s):
-    """目錄在雜卦之後補上遺漏的乾卦 navPoint（toc.ncx 或 nav.xhtml）。"""
+    """目錄在雜卦之後補上遺漏的乾卦：複製「雜卦」那一筆再改字（NCX 與 EPUB3 nav 皆可）。"""
     if re.search(r'c10_zhou_yi_qian\.xhtml', s):
         return s, 0
-
-    # NCX：雜卦 navPoint 結束後直接接夬
-    pat_ncx = re.compile(
-        r'(<navPoint\b[^>]*id="c9_zhou_yi_za_gua"[^>]*>.*?</navPoint>)'
-        r'(\s*)'
-        r'(<navPoint\b[^>]*id="c11_zhou_yi_guai"[^>]*>)',
-        re.S)
-    m = pat_ncx.search(s)
-    if m:
-        # 取雜卦 playOrder，乾 = 雜卦 + 1
-        m_po = re.search(r'playOrder="(\d+)"', m.group(1))
-        po = int(m_po.group(1)) + 1 if m_po else 12
-        qian_np = (
-            f'<navPoint id="c10_zhou_yi_qian" playOrder="{po}">'
-            f'<navLabel><text>乾</text></navLabel>'
-            f'<content src="c10_zhou_yi_qian.xhtml" /></navPoint>'
-        )
-        # 插入乾，並把夬及之後所有 playOrder >= po 的全部 +1
-        s2 = s[:m.start()] + m.group(1) + m.group(2) + qian_np + m.group(2) + m.group(3) + s[m.end():]
-        # 從夬開始往後 bump
-        idx = s2.find('id="c11_zhou_yi_guai"')
-        if idx >= 0:
-            head, rest = s2[:idx], s2[idx:]
-            def inc(mo):
-                n = int(mo.group(1))
-                if n >= po:
-                    return f'playOrder="{n + 1}"'
-                return mo.group(0)
-            rest = re.sub(r'playOrder="(\d+)"', inc, rest)
-            s2 = head + rest
-        return s2, 1
-
+    # NCX（假設 navPoint 不巢狀）
+    nps = list(re.finditer(r'<navPoint\b.*?</navPoint>', s, re.S))
+    if nps:
+        idx = next((i for i, m in enumerate(nps) if 'c9_zhou_yi_za_gua.xhtml' in m.group(0)), None)
+        if idx is None or nps[idx].group(0).count('<navPoint') != 1:
+            return s, 0
+        tpl = nps[idx].group(0)
+        m_po = re.search(r'playOrder="(\d+)"', tpl)
+        po = int(m_po.group(1)) + 1 if m_po else None
+        new = re.sub(r'(<text>)[^<]*(</text>)', r'\g<1>乾\g<2>', tpl, count=1)
+        new = new.replace('c9_zhou_yi_za_gua.xhtml', 'c10_zhou_yi_qian.xhtml')
+        new = re.sub(r'\bid="[^"]*"', 'id="navPoint-qian"', new, count=1)
+        if po is not None:
+            new = re.sub(r'playOrder="\d+"', f'playOrder="{po}"', new, count=1)
+        end = nps[idx].end()
+        tail = s[end:]
+        if po is not None:
+            tail = re.sub(r'playOrder="(\d+)"',
+                          lambda mo: f'playOrder="{int(mo.group(1)) + 1}"' if int(mo.group(1)) >= po else mo.group(0), tail)
+        return s[:end] + "\n" + new + tail, 1
     # EPUB3 nav.xhtml
-    pat_nav = re.compile(
-        r'(<li\b[^>]*>\s*<a\b[^>]*href="[^"]*c9_zhou_yi_za_gua\.xhtml"[^>]*>.*?</a>\s*</li>)'
-        r'(\s*)'
-        r'(<li\b[^>]*>\s*<a\b[^>]*href="[^"]*c11_zhou_yi_guai\.xhtml"[^>]*>)',
-        re.S)
-    m = pat_nav.search(s)
+    m = re.search(r'<li\b(?:(?!</li>).)*?c9_zhou_yi_za_gua\.xhtml(?:(?!</li>).)*?</li>', s, re.S)
     if m:
-        insert = (
-            m.group(1) + m.group(2) +
-            '<li><a href="c10_zhou_yi_qian.xhtml">乾</a></li>' +
-            m.group(2)
-        )
-        return pat_nav.sub(insert + r'\3', s, count=1), 1
+        tpl = m.group(0)
+        new = tpl.replace('c9_zhou_yi_za_gua.xhtml', 'c10_zhou_yi_qian.xhtml')
+        new = re.sub(r'(<a\b[^>]*>)[^<]*(</a>)', r'\g<1>乾\g<2>', new, count=1)
+        new = re.sub(r'\s+id="[^"]*"', '', new)
+        return s[:m.end()] + "\n" + new + s[m.end():], 1
     return s, 0
 
 
@@ -502,7 +541,13 @@ PATCHES = [
     ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, ""),
     ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, ""),
     ("彖傳 乾：太和→大和＋懸浮註記（或轉換既有<small>）", re.compile(r"保合[太大]和"), t_taihe, ""),
-    ("豐上六：觌→覿（簡體殘留）", _b("豐"), p_feng_di, ""),
+    ("豐上六：觌→覿（書影；簡體殘留）", re.compile("觌"), p_feng_di, ""),
+    ("大畜九三：吉日→曰（書影）", _b("大畜"), p_dachu, ""),
+    ("渙初六：刪「悔亡」（書影）", _b("渙"), p_huan, ""),
+    ("乾文言九三：刪「言」（書影）", re.compile("可與言幾也"), p_qian_yan, ""),
+    ("繫辭下：周易/夬→夬（書影）", SIG_XD, x_down_xia, ""),
+    ("卦頁小象：愿→願", re.compile("愿"), p_yuan, ""),
+    ("坎六四小象：济→際", _b("習坎"), p_kan_ji, ""),
     ("目錄：雜卦後補乾卦", re.compile(r"c9_zhou_yi_za_gua"), fix_toc_qian, ""),
     ("彖傳(檔首) 賁：刪「剛柔交錯」", SIG_TUAN, t_bi, ""),
     ("彖傳(檔首) 屯：宜尋建侯→宜建侯", SIG_TUAN, t_tun, ""),
