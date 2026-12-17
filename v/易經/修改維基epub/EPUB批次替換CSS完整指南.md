@@ -50,23 +50,158 @@ mkdir -p ~/epub_work/input ~/epub_work/output
 
 ```bash
 cat << 'EOF' > ~/epub_work/new_style.css
-@charset "UTF-8";
-
-/* === 1. 全書基礎閱讀排版 === */
-html {
-  font-size: 100%;
-}
-
 body {
-  font-family: "Noto Serif CJK TC", "Source Han Serif TC", "I.MingVar", "I.Ming", "Songti TC", "PingFang TC", serif;
-  background-color: #FAF9F6;          /* 米白背景 */
-  color: #4A3428;                     /* 深咖啡色文字 */
-  line-height: 1.8;
-  letter-spacing: 0.055em;            /* 拉開字距 */
-  margin: 1.3em 1.7em;
-  font-size: 1.06em;
-  text-align: justify;
+	line-height: 1.2;
 }
+
+/* images */
+div.floatright {
+	float: right;
+	clear: right;
+	position: relative;
+	margin: 0.5em 0 0.8em 1.4em;
+}
+
+div.floatleft {
+	float: left;
+	clear: left;
+	position: relative;
+	margin: 0.5em 1.4em 0.8em 0;
+}
+
+.center {
+	width: 100%;
+	text-align: center;
+}
+
+.center * {
+	margin-left: auto;
+	margin-right: auto;
+}
+
+.thumbcaption {
+	text-align: left;
+	font-size: 95%;
+}
+
+div.tright {
+	float: right;
+	clear: right;
+	margin: 0.5em 0 0.8em 1.4em;
+}
+
+div.tleft {
+	float: left;
+	clear: left;
+	margin: 0.5em 1.4em 0.8em 0;
+}
+
+.small {
+	font-size: 94%;
+}
+
+/* Styles simplified from resources/src/mediawiki.skinning/content.media-common.less */
+.mw-valign-middle {
+	vertical-align: middle;
+}
+
+.mw-valign-baseline {
+	vertical-align: baseline;
+}
+
+.mw-valign-sub {
+	vertical-align: sub;
+}
+
+.mw-valign-super {
+	vertical-align: super;
+}
+
+.mw-valign-top {
+	vertical-align: top;
+}
+
+.mw-valign-text-top {
+	vertical-align: text-top;
+}
+
+.mw-valign-bottom {
+	vertical-align: bottom;
+}
+
+.mw-valign-text-bottom {
+	vertical-align: text-bottom;
+}
+
+.mw-halign-right {
+	margin: 0 0 0.5em 0.5em;
+	clear: right;
+	float: right;
+}
+
+.mw-halign-left {
+	margin: 0 0.5em 0.5em 0;
+	clear: left;
+	float: left;
+}
+
+.mw-halign-none {
+	clear: none;
+	float: none;
+}
+
+.mw-halign-center {
+	margin: 0 auto;
+	display: table;
+	border-collapse: collapse;
+	clear: none;
+	float: none;
+}
+
+/* ===== 閱讀舒適度（Android）===== */
+body {
+  line-height: 1.9;          /* 中文 1.8–2.0 較不壓迫 */
+  letter-spacing: 0.04em;    /* 字距；0.02–0.06em 自行微調 */
+  margin: 0 3%;              /* 左右留白，避免字貼邊 */
+  text-align: justify;
+  overflow-wrap: anywhere;
+}
+
+p, li { margin: 0.5em 0; }
+ol, ul { padding-left: 1.6em; }
+h1, h2, h3, h4 {
+  line-height: 1.4;
+  margin: 1.3em 0 0.6em;
+  letter-spacing: 0.06em;
+}
+
+/* 卦名表格：保留編號，並讓每個項目獨立成行 */
+.wikitable td ol {
+  list-style-type: decimal;
+  padding-left: 2.2em;
+  margin: 0.5em 0;
+}
+
+.wikitable td ol li {
+  display: list-item;
+  list-style-position: outside;
+  text-align: left;
+  text-align-last: left;
+  letter-spacing: 0.02em;
+  margin: 0 0 1.0em;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.wikitable td ol li a {
+  display: inline-block;
+  padding: 0.1em 0;
+}
+
+.wikitable li.mw-empty-elt {
+  display: none;
+}
+
 
 /* === Calibre 轉換相關（你原本的規則） === */
 .calibre {
@@ -89,286 +224,6 @@ p[id*="calibre_toc_"] {
 /* 指定單字變紅色 */
 .red-text {
   color: #E64A19;
-}
-
-/* === 2. 標題層級 === */
-h1 {
-  font-size: 1.65em;
-  font-weight: bold;
-  text-align: center;
-  line-height: 1.5;
-  letter-spacing: 0.08em;
-  margin: 1.2em 0 1em;
-  border-bottom: 1px solid currentColor;
-  padding-bottom: 0.35em;
-  color: #2C1E14;
-}
-
-h1 .gua-symbol {
-  font-size: 1.4em;
-  margin-right: 0.25em;
-}
-
-h2 {
-  font-size: 1.35em;
-  letter-spacing: 0.06em;
-  margin: 1.4em 0 0.65em;
-  color: #2C1E14;
-}
-
-h3 {
-  font-size: 1.18em;
-  letter-spacing: 0.05em;
-  margin: 1.25em 0 0.55em;
-}
-
-h4, h6 {
-  font-size: 1.1em;
-  font-weight: bold;
-  letter-spacing: 0.05em;
-  margin: 1.15em 0 0.45em;
-}
-
-/* === 3. 內文與《周易》專屬段落 === */
-p, #text p {
-  margin: 0.65em 0;
-  line-height: 1.9;
-  letter-spacing: 0.055em;
-  text-align: justify;
-  text-indent: 0;
-}
-
-p.yao {
-  margin: 1.2em 0;
-  line-height: 1.9;
-}
-
-.em2 {
-  text-indent: 2em;
-}
-
-.strong {
-  font-weight: bold;
-}
-
-.textcenter {
-  text-align: center !important;
-}
-
-/* === 4. 古籍專有樣式 === */
-.zhengwen {
-  font-weight: bold;
-  font-size: 1.1em;
-  line-height: 1.9;
-  letter-spacing: 0.05em;
-}
-
-/* 箋疏 */
-.jianshu, span.jianshu, span.jianshu_block {
-  display: block;
-  margin-left: 2em;
-  font-size: 0.86em;
-  line-height: 1.7;
-  letter-spacing: 0.04em;
-  opacity: 0.88;
-}
-
-/* 夾注 */
-.jiazhu, p.jiazhu, span.jiazhu, small.jiazhu, .jiazhu2 {
-  font-weight: normal;
-  font-size: 0.86em;
-  line-height: 1.65;
-  letter-spacing: 0.04em;
-  opacity: 0.85;
-}
-
-/* 腳注 */
-#text .jiaozhu, .jiaozhu, .jiaozhu p {
-  text-indent: 0;
-  font-size: 0.9em;
-  line-height: 1.75;
-  letter-spacing: 0.04em;
-  text-align: left;
-  opacity: 0.9;
-}
-
-/* 引用段落 */
-.yinyong, blockquote {
-  margin: 0.9em 1.5em;
-  opacity: 0.88;
-  letter-spacing: 0.04em;
-}
-
-/* 陰文 */
-.yinwen {
-  background-color: #6d4c41;
-  color: #ffffff !important;
-  padding: 0.05em 0.35em;
-  border-radius: 3px;
-  font-size: 0.92em;
-  letter-spacing: 0.03em;
-}
-
-/* 校注上標 */
-.jiaozhusup, sup {
-  vertical-align: super;
-  font-size: 0.7em;
-  font-weight: bold;
-  white-space: nowrap;
-  opacity: 0.85;
-}
-
-.jiaozhusup a::after, .jiaozhu .navItems a::after {
-  content: attr(data-rel);
-  background-color: #4a89dc;
-  color: #ffffff;
-  border-radius: 3px;
-  padding: 0 0.3em;
-  display: inline-block;
-  text-indent: 0;
-  text-align: center;
-  line-height: 1.2;
-  margin: 0 0.15em;
-}
-
-/* 删補文字與底線清理 */
-del {
-  text-decoration: none;
-}
-
-del::after {
-  content: "（" attr(data-rel) "）";
-  display: inline-block;
-  text-indent: 0;
-  opacity: 0.85;
-}
-
-u {
-  text-decoration: none;
-}
-
-/* 書籍簡介框與章末署名 */
-.account {
-  margin: 1.1em 0;
-  padding: 0.85em 1.1em;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  letter-spacing: 0.04em;
-}
-
-#text .shuming {
-  text-align: right;
-  font-weight: bold;
-  letter-spacing: 0.05em;
-}
-
-/* === 5. 書名頁排版 === */
-.title-page {
-  text-align: center;
-  margin-top: 25%;
-}
-
-.title-page h1 {
-  border: none;
-  font-size: 2.3em;
-  letter-spacing: 0.1em;
-}
-
-.title-page .subtitle {
-  font-size: 1.1em;
-  opacity: 0.85;
-  margin: 0.8em 0;
-  letter-spacing: 0.06em;
-}
-
-.title-page .info {
-  margin-top: 2.5em;
-  font-size: 0.9em;
-  opacity: 0.75;
-  letter-spacing: 0.04em;
-}
-
-/* === 6. 維基文庫與通用防跑版安全網 === */
-img {
-  max-width: 100%;
-  height: auto;
-  vertical-align: middle;
-}
-
-.center {
-  width: 100%;
-  text-align: center;
-}
-
-.center * {
-  margin-left: auto;
-  margin-right: auto;
-}
-
-div.floatright, div.tright, .mw-halign-right {
-  float: right;
-  clear: right;
-  margin: 0.5em 0 0.8em 1.2em;
-  max-width: 50%;
-}
-
-div.floatleft, div.tleft, .mw-halign-left {
-  float: left;
-  clear: left;
-  margin: 0.5em 1.2em 0.8em 0;
-  max-width: 50%;
-}
-
-.thumbcaption {
-  text-align: left;
-  font-size: 0.9em;
-  opacity: 0.85;
-  letter-spacing: 0.03em;
-}
-
-.small, small {
-  font-size: 0.88em;
-  opacity: 0.9;
-}
-
-.mw-valign-middle { vertical-align: middle; }
-.mw-valign-baseline { vertical-align: baseline; }
-.mw-valign-sub { vertical-align: sub; }
-.mw-valign-super { vertical-align: super; }
-.mw-valign-top { vertical-align: top; }
-.mw-valign-bottom { vertical-align: bottom; }
-
-table {
-  border-collapse: collapse;
-  max-width: 100%;
-  margin: 1em auto;
-}
-
-td, th {
-  padding: 0.4em 0.65em;
-  border: 1px solid currentColor;
-}
-
-/* === 7. 夜間模式優化 === */
-@media (prefers-color-scheme: dark) {
-  body {
-    background-color: #1C1C1C;
-    color: #D4C5A9;
-  }
-
-  h1, h2, h3, h4, h6,
-  p[id*="calibre_toc_"] {
-    color: #E8D9B5;
-  }
-
-  .red-text {
-    color: #FF8A65;          /* 夜間模式下紅色稍微柔和一點 */
-  }
-
-  .yinwen {
-    background-color: #A67C52;
-    color: #1C1C1C !important;
-  }
 }
 EOF
 ```
