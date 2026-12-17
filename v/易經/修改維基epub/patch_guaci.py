@@ -3,10 +3,11 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.7.5
+版本：1.7.6
 更新日期：2026-12-17
 
 修正指南（changelog）
+- v1.7.6 (2026-12-17) 同人九五：先號啕→先號咷（書影作「咷」；周易正義二 第57頁，同治十年重刊頁）
 - v1.7.5 (2026-12-17) 依武英殿本《周易正義》書影（ctext）新增：
   * 井九二：瓮敝漏→甕敝漏（書影作「甕」；周易正義四 第96、97頁）
   * 卦頁小象與書影／小象頁對齊：隨「系小子、系丈夫」→「係」、小過「密云不雨」→「密雲不雨」、
@@ -86,7 +87,7 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.7.5"
+VERSION = "1.7.6"
 DATE = "2026-12-17"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
@@ -419,6 +420,11 @@ def p_qian_yan(s):
     return head + tail, n
 
 
+def p_tongren(s):
+    """同人九五：書影作「先號咷而後笑」（維基作「啕」）"""
+    return _node_sub(s, [("先號啕", "先號咷")])
+
+
 def p_jing_weng(s):
     """井九二：書影作「甕敝漏」"""
     return _node_sub(s, [("瓮敝漏", "甕敝漏")])
@@ -572,6 +578,7 @@ PATCHES = [
     ("繫辭下：周易/夬→夬（書影）", SIG_XD, x_down_xia, ""),
     ("卦頁小象：愿→願", re.compile("愿"), p_yuan, ""),
     ("坎六四小象：济→際", _b("習坎"), p_kan_ji, ""),
+    ("同人九五：啕→咷（書影）", re.compile("先號啕"), p_tongren, ""),
     ("井九二：瓮→甕（書影）", re.compile("瓮敝漏"), p_jing_weng, ""),
     ("隨小象：系→係（書影）", re.compile("系小子，弗兼與也|系丈夫，志舍下也"), p_sui_xi, ""),
     ("小過六五小象：云→雲（書影）", re.compile("密云不雨，已上也"), p_guo_yun, ""),
