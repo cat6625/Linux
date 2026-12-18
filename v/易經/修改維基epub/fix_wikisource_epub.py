@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fix_wikisource_epub.py — 修復維基文庫匯出 epub 的 mw:LanguageVariant 缺字
+fix_wikisource_epub.py — 修復維基文庫匯出 epub 的 mw:LanguageVariant 缺字，
+並在 main.css 末尾附加閱讀舒適度樣式（Android）
 
-版本：1.0.0
-更新日期：2026-12-11
+版本：1.1.0
+更新日期：2026-12-18
 
 修正指南（changelog）
+- v1.1.0 (2026-12-18)
+  * 整合閱讀舒適度 CSS：執行時附加至 Styles/OPS/main.css 末尾
+  * 以標記避免重複附加；新增 --no-css 選項可略過樣式
 - v1.0.0 (2026-12-11) 初版：
   * 不依賴屬性順序、不依賴自閉合標籤，容錯解析 data-mw-variant
   * 支援 disabled / twoway / oneway / filter / name 等 JSON 形式
@@ -17,15 +21,64 @@ fix_wikisource_epub.py — 修復維基文庫匯出 epub 的 mw:LanguageVariant 
   python fix_wikisource_epub.py 周易.epub                # 輸出 周易_fixed.epub
   python fix_wikisource_epub.py 周易.epub out.epub --lang zh-hant
   python fix_wikisource_epub.py 周易.epub --dry-run      # 只報告不輸出
+  python fix_wikisource_epub.py 周易.epub --no-css       # 不附加閱讀樣式
 """
 import argparse, csv, html, json, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.0.0"
-DATE = "2026-12-11"
+VERSION = "1.1.0"
+DATE = "2026-12-18"
 
 # 雙向轉換（twoway）時的語言偏好順序
 LANG_PREF = ["zh-hant", "zh-tw", "zh-hk", "zh-mo", "zh-hans", "zh-cn", "zh-sg", "zh-my"]
+
+# 附加至 main.css 的閱讀舒適度樣式；標記用於避免重複附加
+CSS_MARKER = "/* ===== 閱讀舒適度（Android）===== */"
+EXTRA_CSS = r"""
+/* ===== 閱讀舒適度（Android）===== */
+body {
+  line-height: 1.9;          /* 中文 1.8–2.0 較不壓迫 */
+  letter-spacing: 0.04em;    /* 字距；0.02–0.06em 自行微調 */
+  margin: 0 3%;              /* 左右留白，避免字貼邊 */
+  text-align: justify;
+  overflow-wrap: anywhere;
+}
+
+p, li { margin: 0.5em 0; }
+ol, ul { padding-left: 1.6em; }
+h1, h2, h3, h4 {
+  line-height: 1.4;
+  margin: 1.3em 0 0.6em;
+  letter-spacing: 0.06em;
+}
+
+/* 卦名表格：保留編號，並讓每個項目獨立成行 */
+.wikitable td ol {
+  list-style-type: decimal;
+  padding-left: 2.2em;
+  margin: 0.5em 0;
+}
+
+.wikitable td ol li {
+  display: list-item;
+  list-style-position: outside;
+  text-align: left;
+  text-align-last: left;
+  letter-spacing: 0.02em;
+  margin: 0 0 1.0em;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.wikitable td ol li a {
+  display: inline-block;
+  padding: 0.1em 0;
+}
+
+.wikitable li.mw-empty-elt {
+  display: none;
+}
+"""
 
 RE_SPAN = re.compile(
     r'<span\b(?P<attrs>[^>]*?\btypeof\s*=\s*["\'][^"\']*mw:LanguageVariant[^"\']*["\'][^>]*?)'
@@ -94,12 +147,22 @@ def fix_text(s, fname, lang, log):
     return RE_META.sub(repl_meta, s2)
 
 
+def patch_css(css_text, fname, log):
+    """在 main.css 末尾附加閱讀樣式；已存在標記則不重複附加。"""
+    if CSS_MARKER in css_text:
+        log.append((fname, "css", "SKIPPED", "已存在閱讀樣式標記"))
+        return css_text
+    log.append((fname, "css", "APPENDED", "閱讀舒適度樣式"))
+    return css_text.rstrip() + "\n\n" + EXTRA_CSS
+
+
 def main():
-    ap = argparse.ArgumentParser(description="修復維基文庫 epub 的 LanguageVariant 缺字")
+    ap = argparse.ArgumentParser(description="修復維基文庫 epub 的 LanguageVariant 缺字並調整閱讀樣式")
     ap.add_argument("src")
     ap.add_argument("dst", nargs="?")
     ap.add_argument("--lang", default="zh-hant", help="twoway 時優先採用的語言（預設 zh-hant）")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-css", action="store_true", help="不附加閱讀舒適度樣式")
     a = ap.parse_args()
     dst = a.dst or os.path.splitext(a.src)[0] + "_fixed.epub"
     log = []
@@ -111,12 +174,19 @@ def main():
     names = zin.namelist()
     for n in sorted(names, key=lambda x: (x != "mimetype", names.index(x))):   # mimetype 必須第一個
         data = zin.read(n)
+        base = os.path.basename(n)
         if n.lower().endswith((".xhtml", ".html", ".htm", ".opf", ".ncx")):
             try:
                 s = data.decode("utf-8")
                 data = fix_text(s, n, a.lang, log).encode("utf-8")
             except Exception as e:
                 log.append((n, "file", "ERROR", str(e)))
+        elif base == "main.css" and not a.no_css:
+            try:
+                css = data.decode("utf-8")
+                data = patch_css(css, n, log).encode("utf-8")
+            except Exception as e:
+                log.append((n, "css", "ERROR", str(e)))
         if out:
             comp = zipfile.ZIP_STORED if n == "mimetype" else zipfile.ZIP_DEFLATED
             out.writestr(zipfile.ZipInfo(n, date_time=zin.getinfo(n).date_time), data, compress_type=comp)
