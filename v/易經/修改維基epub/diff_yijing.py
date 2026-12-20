@@ -479,19 +479,19 @@ def main() -> None:
     )
 
     print(
-        f"a.txt: CJK={cjk_a}, "
-        f"非空白字元={nonws_a}"
+    f"{args.a.name}: CJK={cjk_a}, "
+    f"非空白字元={nonws_a}"
     )
 
     print(
-        f"b.txt: CJK={cjk_b}, "
-        f"非空白字元={nonws_b}"
+    f"{args.b.name}: CJK={cjk_b}, "
+    f"非空白字元={nonws_b}"
     )
 
     print(
-        f"差值 (a - b): "
-        f"CJK={cjk_a - cjk_b:+d}, "
-        f"非空白={nonws_a - nonws_b:+d}"
+    f"差值 ({args.a.name} - {args.b.name}): "
+    f"CJK={cjk_a - cjk_b:+d}, "
+    f"非空白={nonws_a - nonws_b:+d}"
     )
 
     # --------------------------------------------------------
