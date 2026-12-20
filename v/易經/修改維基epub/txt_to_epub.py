@@ -116,7 +116,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input_txt", type=Path)
     ap.add_argument("-o", "--output", type=Path, default=Path("yijing.epub"))
-    ap.add_argument("--title", default="周易（校勘本）")
+    ap.add_argument("--title", default="周易經傳")
     args = ap.parse_args()
     build_epub(args.input_txt, args.output, args.title)
     print(f"已輸出: {args.output}")
