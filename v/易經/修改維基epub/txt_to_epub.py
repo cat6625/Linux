@@ -9,6 +9,30 @@ from ebooklib import epub
 SECTION_TITLES = {"繫辭上", "繫辭下", "說卦", "序卦", "雜卦"}
 HEX_HEADER_RE = re.compile(r"^\s*(\d{1,2})\s*([\u4dc0-\u4dff]?)\s*(.*)$")
 
+YAO_PREFIX_RE = re.compile(
+    r"^((?:初|六|九|上)[一二三四五六九]|用[六九])(.+)$"
+)
+SPLIT_COMMENT_RE = re.compile(r"(象曰|彖曰|文言曰)")
+
+
+def line_to_html(line: str) -> str:
+    # 獨立傳文行不加粗
+    if line.startswith(("彖曰", "象曰", "文言曰")):
+        return f"<p>{html.escape(line)}</p>"
+
+    # 將黏在爻辭後面的傳文拆成兩段
+    m_split = SPLIT_COMMENT_RE.search(line)
+    if m_split and m_split.start() > 0:
+        head = line[:m_split.start()].strip()
+        tail = line[m_split.start():].strip()
+        return f"{line_to_html(head)}\n<p>{html.escape(tail)}</p>"
+
+    # 六爻經文加粗；排除「初九曰……何謂也」一類問答
+    if "何謂也" not in line and YAO_PREFIX_RE.match(line):
+        return f'<p><strong class="yao">{html.escape(line)}</strong></p>'
+
+    return f"<p>{html.escape(line)}</p>"
+
 
 def parse_yijing(text: str):
     chapters = []  # (title, lines)
@@ -74,7 +98,7 @@ def build_epub(txt_path: Path, out_path: Path, title: str):
         c = epub.EpubHtml(title=chap_title, file_name=fname, lang="zh-Hant")
         body_html = [f"<h1>{html.escape(chap_title)}</h1>"]
         for ln in lines:
-            body_html.append(f"<p>{html.escape(ln)}</p>")
+             body_html.append(line_to_html(ln))
         c.content = "\n".join(body_html)
         c.add_item(nav_css)
         book.add_item(c)
