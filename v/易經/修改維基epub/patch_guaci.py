@@ -3,10 +3,11 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.7.7
+版本：1.7.8
 更新日期：2026-12-18
 
 修正指南（changelog）
+- v1.7.8 (2026-12-18) 大有上九小象：自天佑也→自天祐也（書影作「祐」；周易正義二 第67頁）
 - v1.7.7 (2026-12-18) 依武英殿本《周易正義》書影（ctext，同治十年重刊本）新增：
   * 困九二：利用亨祀→利用享祀（書影作「享」；音義「享，許兩反」；周易正義四 第85、86頁）
   * 剝大象：山附地上→山附於地（周易正義三 第3頁）
@@ -94,7 +95,7 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.7.7"
+VERSION = "1.7.8"
 DATE = "2026-12-18"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
@@ -475,6 +476,11 @@ def p_huan_qun(s):
     return _node_sub(s, [("渙其群，元吉。渙有丘", "渙其羣，元吉。渙有丘")])
 
 
+def p_dayou_xiang(s):
+    """大有上九小象：書影作「自天祐也」"""
+    return _node_sub(s, [("自天佑也", "自天祐也")])
+
+
 def p_tongren(s):
     """同人九五：書影作「先號咷而後笑」（維基作「啕」）"""
     return _node_sub(s, [("先號啕", "先號咷")])
@@ -642,6 +648,7 @@ PATCHES = [
     ("漸九三小象：離群丑→離羣醜（書影）", re.compile("離群丑也"), p_jian_qun, ""),
     ("睽上九小象：群→羣（書影）", re.compile("群疑亡也"), p_kui_qun, ""),
     ("渙六四：群→羣（書影）", re.compile("渙其群，元吉。渙有丘"), p_huan_qun, ""),
+    ("大有上九小象：佑→祐（書影）", re.compile("自天佑也"), p_dayou_xiang, ""),
     ("同人九五：啕→咷（書影）", re.compile("先號啕"), p_tongren, ""),
     ("井九二：瓮→甕（書影）", re.compile("瓮敝漏"), p_jing_weng, ""),
     ("隨小象：系→係（書影）", re.compile("系小子，弗兼與也|系丈夫，志舍下也"), p_sui_xi, ""),
