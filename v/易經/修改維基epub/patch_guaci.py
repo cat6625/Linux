@@ -3,10 +3,12 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.7.10
-更新日期：2026-12-21
+版本：1.7.11
+更新日期：2026-12-23
 
 修正指南（changelog）
+- v1.7.11 (2026-12-23) 噬嗑大象與卦頁象傳：明罰敕法→明罰勑法，加註「一作「敕」」
+  （書影：周易正義二 第123頁；經文、鄭注作「勑」，音義「勑，恥力反」）
 - v1.7.10 (2026-12-21) 卦頁小象與已確認書影對齊（依據見《書影紀錄與待補清單》）：
   * 夬九二：莫夜有戎→有戎勿恤（ctext 書影）
   * 復初九：以修身也→以脩身也（ctext 書影）
@@ -102,8 +104,8 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.7.10"
-DATE = "2026-12-21"
+VERSION = "1.7.11"
+DATE = "2026-12-23"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -508,6 +510,14 @@ def p_tongren(s):
     return _node_sub(s, [("先號啕", "先號咷")])
 
 
+def p_chi(s):
+    """噬嗑大象：書影作「勑」"""
+    if "明罰敕法" not in s:
+        return s, 0
+    s, about = ensure_style(s)
+    return re.subn("明罰敕法", lambda m: "明罰" + tip("勑", "一作「敕」", about) + "法", s)
+
+
 def p_jing_weng(s):
     """井九二：書影作「甕敝漏」"""
     return _node_sub(s, [("瓮敝漏", "甕敝漏")])
@@ -675,6 +685,7 @@ PATCHES = [
     ("復初九小象：修身→脩身（書影）", re.compile("以修身也"), p_fu_xiang, ""),
     ("大有九四小象：明辨晰→明辯晢（書影）", re.compile("明辨晰也"), p_dayou4_xiang, ""),
     ("同人九五：啕→咷（書影）", re.compile("先號啕"), p_tongren, ""),
+    ("噬嗑大象：敕→勑＋註記（書影）", re.compile("明罰敕法"), p_chi, ""),
     ("井九二：瓮→甕（書影）", re.compile("瓮敝漏"), p_jing_weng, ""),
     ("隨小象：系→係（書影）", re.compile("系小子，弗兼與也|系丈夫，志舍下也"), p_sui_xi, ""),
     ("小過六五小象：云→雲（書影）", re.compile("密云不雨，已上也"), p_guo_yun, ""),
