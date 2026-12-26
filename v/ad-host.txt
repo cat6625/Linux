@@ -113,6 +113,7 @@
 0.0.0.0 ad2.ettoday.net
 0.0.0.0 msg.ettoday.net
 0.0.0.0 ad-ettoday.cdn.hinet.net
+0.0.0.0 rd.pacplatform.net
 
 # 三立新聞 — 廣告
 0.0.0.0 ad.setn.com
