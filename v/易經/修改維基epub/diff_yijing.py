@@ -2,8 +2,14 @@
 # -*- coding: utf-8 -*-
 
 """
-diff_yijing.py V2.5
+diff_yijing.py V2.6
 《周易》兩版本文字比較、統計及校勘清單工具。
+
+更新日期：2026-12-23
+
+V2.6 修正（2026-12-23）：
+- 卦序標題行的「習坎」歸入坎、「恒」歸入恆（原本坎卦差異被算進大過）。
+- --normalize-variants 增加：强溼衞撓耊顚鱉駮斲莅。
 
 V2.5 修正：
 1. 卦名辨識支援「1䷀ 乾」、「1 ䷀ 乾」、「1. 乾」等標題。
@@ -21,13 +27,13 @@ V2.5 修正：
 - 穩定識別碼仍可能因上下文或比對參數改變而改變；核對紀錄應定期檢查。
 
 用法：
-  python3 diff_yijing_v2.5.py A.txt B.txt
-  python3 diff_yijing_v2.5.py A.txt B.txt --report report.md
-  python3 diff_yijing_v2.5.py A.txt B.txt --all-blocks --report report.md
-  python3 diff_yijing_v2.5.py A.txt B.txt --keep-glyphs --keep-punct
-  python3 diff_yijing_v2.5.py A.txt B.txt --drop-titles
-  python3 diff_yijing_v2.5.py A.txt B.txt --normalize-variants
-  python3 diff_yijing_v2.5.py A.txt B.txt --review review.json
+  python3 diff_yijing.py A.txt B.txt
+  python3 diff_yijing.py A.txt B.txt --report report.md
+  python3 diff_yijing.py A.txt B.txt --all-blocks --report report.md
+  python3 diff_yijing.py A.txt B.txt --keep-glyphs --keep-punct
+  python3 diff_yijing.py A.txt B.txt --drop-titles
+  python3 diff_yijing.py A.txt B.txt --normalize-variants
+  python3 diff_yijing.py A.txt B.txt --review review.json
 
 人工紀錄 JSON 範例：
 {
@@ -48,7 +54,7 @@ from pathlib import Path
 from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 
-VERSION = "2.5"
+VERSION = "2.6"
 
 HEXAGRAM_GLYPHS_RE = re.compile(r"[\u4dc0-\u4dff]")
 CJK_RE = re.compile(
@@ -69,15 +75,17 @@ HEXAGRAM_TITLES = [
     "革", "鼎", "震", "艮", "漸", "歸妹", "豐", "旅",
     "巽", "兌", "渙", "節", "中孚", "小過", "既濟", "未濟",
 ]
-HEXAGRAM_ALIASES = {"恒": "恆"}
+HEXAGRAM_ALIASES = {"恒": "恆", "習坎": "坎"}
 SECTION_TITLES = ["繫辭上", "繫辭下", "說卦", "序卦", "雜卦"]
-SORTED_HEXAGRAMS = sorted(HEXAGRAM_TITLES, key=len, reverse=True)
+SORTED_HEXAGRAMS = sorted(HEXAGRAM_TITLES + list(HEXAGRAM_ALIASES), key=len, reverse=True)
 
 # 僅供選擇性正規化；預設關閉，原文永遠保留。
 VARIANT_MAP = str.maketrans({
     "恒": "恆", "羣": "群", "脩": "修", "牀": "床", "聦": "聰",
     "椁": "槨", "慙": "慚", "稺": "稚", "穉": "稚",
     "喆": "哲", "晢": "哲", "勑": "敕",
+    "强": "強", "溼": "濕", "衞": "衛", "撓": "橈", "耊": "耋", "顚": "顛",
+    "鱉": "鼈", "駮": "駁", "斲": "斵", "莅": "蒞",
 })
 
 
@@ -343,7 +351,7 @@ def render_markdown(path, diffs, name_a, name_b, stats, block_a, block_b,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="《周易》兩版本文字比較、統計及校勘清單工具 V2.5")
+    parser = argparse.ArgumentParser(description="《周易》兩版本文字比較、統計及校勘清單工具 V2.6")
     parser.add_argument("a", type=Path, help="第一份文本")
     parser.add_argument("b", type=Path, help="第二份文本")
     parser.add_argument("--keep-glyphs", action="store_true", help="保留卦符")

@@ -1,0 +1,20 @@
+/* ===== 閱讀舒適度（Android）===== */
+body { line-height: 1.9; letter-spacing: 0.04em; margin: 0 3%; text-align: justify; overflow-wrap: anywhere; }
+p, li { margin: 0.5em 0; }
+ol, ul { padding-left: 1.6em; }
+h1, h2, h3, h4 { line-height: 1.4; margin: 1.3em 0 0.6em; letter-spacing: 0.06em; }
+.variant-text { border-bottom: 1px dotted #c33; background: none; }
+.variant-tooltip { display: inline !important; position: static !important; transform: none !important;
+  background: none !important; color: #888 !important; font-size: 0.7em; padding: 0; margin-left: 0.1em; }
+
+/* 表格：不在格內任意斷字，允許超出螢幕後捲動 */
+.wikitable, .wikitable td, .wikitable th { overflow-wrap: normal; word-break: keep-all; }
+
+/* 卦名表格：保留編號，並讓每個項目獨立成行 */
+.wikitable td ol { list-style-type: decimal; padding-left: 2.2em; margin: 0.5em 0; }
+.wikitable td ol li {
+  display: list-item; list-style-position: outside; text-align: left; text-align-last: left;
+  letter-spacing: 0.02em; margin: 0 0 1.0em; line-height: 1.8; white-space: nowrap;
+}
+.wikitable td ol li a { display: inline-block; padding: 0.1em 0; }
+.wikitable li.mw-empty-elt { display: none; }
