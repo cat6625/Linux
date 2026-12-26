@@ -29,6 +29,7 @@
 # Taboola — 原生廣告 / 推薦內容
 0.0.0.0 trc.taboola.com
 0.0.0.0 cdn.taboola.com
+0.0.0.0 api.tblcontent.com
 
 # Appier — 廣告 / 追蹤
 0.0.0.0 ad.appier.net
