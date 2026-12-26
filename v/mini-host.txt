@@ -1,6 +1,7 @@
 pagead2.googlesyndication.com
 tpc.googlesyndication.com
 pagead2.googleadservices.com
+pubads.g.doubleclick.net
 googleads.g.doubleclick.net
 securepubads.g.doubleclick.net
 cm.g.doubleclick.net
