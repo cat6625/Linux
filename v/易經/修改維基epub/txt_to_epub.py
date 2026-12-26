@@ -31,14 +31,8 @@
         pip install ebooklib
 
 版本資訊：
-    版本：1.1.0
-    日期：2026-12-23
-
-修正指南（changelog）：
-    v1.1.0 (2026-12-23)
-      * 章節標題改為「卦序 卦符 卦名」，卦辭移到內文並加粗（原本整句卦辭進標題與目錄）
-      * 轉檔後自我檢查：逐章比對來源與 XHTML 的文字，報告是否漏行
-    v1.0.0 (2026-12-21) 初版
+    版本：1.0.0
+    日期：2026-12-21
 """
 
 import argparse
@@ -48,15 +42,11 @@ from pathlib import Path
 from ebooklib import epub
 
 # 腳本版本與日期（分開記錄）
-__version__ = "1.1.0"
-__date__ = "2026-12-23"
+__version__ = "1.0.0"
+__date__ = "2026-12-21"
 
 # 十翼篇章名稱，出現時會開啟新章節，並進入十翼模式
 SECTION_TITLES = {"繫辭上", "繫辭下", "說卦", "序卦", "雜卦"}
-
-# 依卦序排列的卦名
-HEX_NAMES = ("乾 坤 屯 蒙 需 訟 師 比 小畜 履 泰 否 同人 大有 謙 豫 隨 蠱 臨 觀 噬嗑 賁 剝 復 无妄 大畜 頤 大過 坎 離 "
-             "咸 恆 遯 大壯 晉 明夷 家人 睽 蹇 解 損 益 夬 姤 萃 升 困 井 革 鼎 震 艮 漸 歸妹 豐 旅 巽 兌 渙 節 中孚 小過 既濟 未濟").split()
 
 # 卦名行的比對：卦序（1～2 位數字）、可選的卦符字元（Unicode 4DC0–4DFF，六十四卦符號）、卦名其餘文字
 HEX_HEADER_RE = re.compile(r"^\s*(\d{1,2})\s*([\u4dc0-\u4dff]?)\s*(.*)$")
@@ -70,16 +60,8 @@ YAO_PREFIX_RE = re.compile(
 SPLIT_COMMENT_RE = re.compile(r"(象曰|彖曰|文言曰)")
 
 
-def line_to_html(line) -> str:
+def line_to_html(line: str) -> str:
     """將單行文字轉為 HTML 段落，並套用加粗與拆段規則。"""
-
-    # 卦辭行（由卦名行拆出）：加粗；黏在後面的傳文另起一段
-    if isinstance(line, tuple):
-        parts = SPLIT_COMMENT_RE.split(line[1], maxsplit=1)
-        out = f'<p><strong class="guaci">{html.escape(parts[0].strip())}</strong></p>'
-        if len(parts) > 1:
-            out += f"\n<p>{html.escape(parts[1] + parts[2])}</p>"
-        return out
 
     # 獨立傳文行不加粗
     if line.startswith(("彖曰", "象曰", "文言曰")):
@@ -128,10 +110,8 @@ def parse_yijing(text: str):
             num = int(m.group(1))
             glyph = m.group(2) or ""
             rest = m.group(3).strip()
-            name = HEX_NAMES[num - 1]
-            current_title = " ".join(x for x in (f"{num:02d}", glyph, name) if x)
-            rest = rest.lstrip(".、．").strip()
-            current_lines = [("guaci", rest)] if rest and rest != name else []
+            current_title = f"{num:02d} {glyph} {rest}".strip()
+            current_lines = []
             continue
 
         # 一般內容行；若尚未有章節，歸入「前言」
@@ -182,17 +162,6 @@ def build_epub(txt_path: Path, out_path: Path, title: str):
     book.spine = ["nav"] + epub_chapters
 
     epub.write_epub(str(out_path), book)
-
-    # 自我檢查：每章的內文文字必須與來源行完全一致（忽略空白）
-    def plain(x):
-        return re.sub(r"\s+", "", x)
-    bad = []
-    for (chap_title, lines), c in zip(chapters, epub_chapters):
-        src = plain("".join(x[1] if isinstance(x, tuple) else x for x in lines))
-        body = c.content.split("</h1>", 1)[1]
-        if plain(html.unescape(re.sub(r"<[^>]+>", "", body))) != src:
-            bad.append(chap_title)
-    print(f"章節 {len(chapters)}；文字自我檢查：" + ("通過" if not bad else "不一致 → " + "、".join(bad)))
 
 
 def main():
