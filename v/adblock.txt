@@ -29,6 +29,7 @@ unityads.unity3d.com
 # Taboola — 原生廣告 / 推薦內容
 trc.taboola.com
 cdn.taboola.com
+api.tblcontent.com
 
 # Appier — 廣告 / 追蹤
 ad.appier.net
