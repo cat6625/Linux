@@ -1,13 +1,13 @@
 stage-mediate-events.applovin.com
+sts.applovin.com
 rt.applvn.com
+rt.applovin.com
+prod-mediate-events.applovin.com
 ms.applvn.com
 ms4.applvn.com
-d.applvn.com
-rt.applovin.com
-sts.applovin.com
 ms.applovin.com
-prod-mediate-events.applovin.com
 ms4.applovin.com
+d.applvn.com
 d.applovin.com
 ad-specs.guoshipartners.com
 onead.onevision.com.tw
