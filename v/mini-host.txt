@@ -30,3 +30,9 @@ api.adxcorp.kr
 api.mediation.adxcorp.kr
 onead.onevision.com.tw
 ad-specs.guoshipartners.com
+d.applovin.com
+ms4.applovin.com
+prod-mediate-events.applovin.com
+ms.applovin.com
+sts.applovin.com
+rt.applovin.com
