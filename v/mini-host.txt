@@ -36,3 +36,4 @@ prod-mediate-events.applovin.com
 ms.applovin.com
 sts.applovin.com
 rt.applovin.com
+d.applvn.com
