@@ -39,3 +39,4 @@ rt.applovin.com
 d.applvn.com
 ms4.applvn.com
 ms.applvn.com
+rt.applvn.com
