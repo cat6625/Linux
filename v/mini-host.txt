@@ -21,6 +21,7 @@ ad.ettoday.net
 ad1.ettoday.net
 ad2.ettoday.net
 ad-ettoday.cdn.hinet.net
+api.taboola.com
 cdn.taboola.com
 api.tblcontent.com
 cdn.logly.co.jp
