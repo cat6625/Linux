@@ -2,10 +2,13 @@
 # -*- coding: utf-8 -*-
 
 """
-diff_yijing.py V2.6
+diff_yijing.py V2.7
 《周易》兩版本文字比較、統計及校勘清單工具。
 
-更新日期：2026-12-23
+更新日期：2026-12-30
+
+V2.7 修正（2026-12-30）：
+- --normalize-variants 增加：衆愼（顚原已收）。
 
 V2.6 修正（2026-12-23）：
 - 卦序標題行的「習坎」歸入坎、「恒」歸入恆（原本坎卦差異被算進大過）。
@@ -54,7 +57,7 @@ from pathlib import Path
 from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 
-VERSION = "2.6"
+VERSION = "2.7"
 
 HEXAGRAM_GLYPHS_RE = re.compile(r"[\u4dc0-\u4dff]")
 CJK_RE = re.compile(
@@ -84,6 +87,7 @@ VARIANT_MAP = str.maketrans({
     "恒": "恆", "羣": "群", "脩": "修", "牀": "床", "聦": "聰",
     "椁": "槨", "慙": "慚", "稺": "稚", "穉": "稚",
     "喆": "哲", "晢": "哲", "勑": "敕",
+    "衆": "眾", "愼": "慎",
     "强": "強", "溼": "濕", "衞": "衛", "撓": "橈", "耊": "耋", "顚": "顛",
     "鱉": "鼈", "駮": "駁", "斲": "斵", "莅": "蒞",
 })
@@ -351,7 +355,7 @@ def render_markdown(path, diffs, name_a, name_b, stats, block_a, block_b,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="《周易》兩版本文字比較、統計及校勘清單工具 V2.6")
+    parser = argparse.ArgumentParser(description="《周易》兩版本文字比較、統計及校勘清單工具 V" + VERSION)
     parser.add_argument("a", type=Path, help="第一份文本")
     parser.add_argument("b", type=Path, help="第二份文本")
     parser.add_argument("--keep-glyphs", action="store_true", help="保留卦符")
