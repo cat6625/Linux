@@ -3,10 +3,11 @@
 """
 compare_guaci.py — 《周易》六十四卦卦辭／彖傳：epub 與參照稿（王弼整理版）嚴格比對
 
-版本：1.1.2
-更新日期：2026-12-15
+版本：1.1.3
+更新日期：2026-12-31
 
 修正指南（changelog）
+- v1.1.3 (2026-12-31) 異體字表加 眾/衆、顛/顚、慎/愼（殿本書影用字）
 - v1.1.2 (2026-12-15) 卦名後接註記（如恒卦「恒〔註:一作「恆」〕」）也能抓到卦辭
 - v1.1.1 (2026-12-15) epub 卦名改用底本字「恒」：ALIAS 恒→恆（對應參照稿），異體字表加 恆/恒
 - v1.1.0 (2026-12-12) 新增彖傳比對（--section tuan）：
@@ -35,8 +36,8 @@ compare_guaci.py — 《周易》六十四卦卦辭／彖傳：epub 與參照稿
 """
 import argparse, csv, difflib, html, os, re, sys, zipfile
 
-VERSION = "1.1.2"
-DATE = "2026-12-15"
+VERSION = "1.1.3"
+DATE = "2026-12-31"
 
 SHARED = ("履", "同人", "否", "艮")                      # 卦名兼作卦辭首字
 ALIAS = {"習坎": "坎", "妄": "无妄", "恒": "恆"}                      # epub 卦名 → 參照稿卦名
@@ -44,7 +45,8 @@ VARIANT = {frozenset("恆恒"): "恆/恒", frozenset("无無"): "无/無", froze
            frozenset("己已"): "己/已", frozenset("已巳"): "已/巳", frozenset("己巳"): "己/巳",
            frozenset("瓶甁"): "瓶/甁", frozenset("橈撓"): "橈/撓", frozenset("征徵"): "征/徵",
            frozenset("說説"): "說/説", frozenset("揜掩"): "揜/掩", frozenset("升陞"): "升/陞",
-           frozenset("穀谷"): "穀/谷", frozenset("佑祐"): "佑/祐", frozenset("逾踰"): "逾/踰"}
+           frozenset("穀谷"): "穀/谷", frozenset("佑祐"): "佑/祐", frozenset("逾踰"): "逾/踰",
+           frozenset("眾衆"): "眾/衆", frozenset("顛顚"): "顛/顚", frozenset("慎愼"): "慎/愼"}
 RE_PUNCT = re.compile(r"[，。；：、？！「」『』“”‘’（）()\s·\-]")
 RE_NOTE = re.compile(r"〔註:([^〕]*)〕|〈[^〉]*〉|一作(?:[「『][^」』]*[」』][、，或]*)+")
 RE_STOP = re.compile(r"^(初[六九]|[六九][二三四五]|上[六九]|用[六九])[：，:,]")
