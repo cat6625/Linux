@@ -3,10 +3,14 @@
 """
 patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套用校勘修正
 
-版本：1.8.0
-更新日期：2026-12-30
+版本：1.8.1
+更新日期：2027-01-02
 
 修正指南（changelog）
+- v1.8.1 (2027-01-02) 依殿本《周易正義》書影：
+  * 乾彖：改為「保合太和」（註一作「大」；周易正義一 第95頁），取代 v1.2.0 依仿宋相台本的「大和」；
+    v1.8.0 以前已套用過的 epub 也會改回
+  * 繫辭上：如響→如嚮、其孰能與此哉→其孰能與於此哉；繫辭下：不可揜→不可掩（困彖「剛揜」不動）
 - v1.8.0 (2026-12-30) 依殿本《周易正義》書影（《周易校勘勘誤表》第七節）：
   * 蒺藜／蒺蔾（繫辭下、困小象）、困彖卦頁 掩→揜、序卦 穉→稺、坤卦頁 辨→辯
   * 大象：蒞→莅、辨→辯、修→脩、于→於；卦頁：考詳→考祥（註一作）、同人 無→无、逾→踰、
@@ -115,8 +119,8 @@ patch_guaci.py — 對（已修復缺字的）維基文庫《周易》epub 套�
 import argparse, html, os, re, sys, zipfile
 from collections import Counter
 
-VERSION = "1.8.0"
-DATE = "2026-12-30"
+VERSION = "1.8.1"
+DATE = "2027-01-02"
 
 # 與維基文庫原頁相同的懸浮註記 CSS（頁面 <head> 沒有時才補入）
 STYLE_FALLBACK = (
@@ -171,24 +175,19 @@ def t_qian(s):
 
 
 def t_taihe(s):
-    """把「保合太和」改成「保合大（一作「太」）和」；
-    也把 Wikisource 既有的 <small>〈一作太和〉</small> 轉成同樣的懸浮註記。"""
+    """乾彖依殿本書影作「保合太（一作「大」）和」。
+    來源可能是：<small>〈一作太和〉</small>、純「保合太和／大和」、v1.8.0 以前的「大（一作太）」註記。"""
+    pats = [
+        r'保合<span\b[^>]*\bvariant-text\b[^>]*>大<span\b[^>]*\bvariant-tooltip\b[^>]*>一作「太」</span></span>和',
+        r'保合[太大]和<small\b[^>]*>.*?</small>',
+        r'保合[太大]和(?:〈一作[太大]和〉)?',
+    ]
+    if not any(re.search(p, s, re.S) for p in pats):
+        return s, 0
+    s, about = ensure_style(s)
     n = 0
-    # 1. 已有 <small>…一作太和…</small>（含透明〈〉）→ 改成 tip 風格
-    pat_small = re.compile(
-        r'保合大和<small\b[^>]*>.*?</small>',
-        re.S)
-    if pat_small.search(s):
-        s, about = ensure_style(s)
-        s, c = pat_small.subn(
-            lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
-        n += c
-    # 2. 純「保合太和」→ 改成 tip
-    pat = re.compile(r"保合太和")
-    if pat.search(s):
-        s, about = ensure_style(s)
-        s, c = pat.subn(
-            lambda m: "保合" + tip("大", "一作「太」", about) + "和", s)
+    for p in pats:
+        s, c = re.subn(p, lambda m: "保合" + tip("太", "一作「大」", about) + "和", s, flags=re.S)
         n += c
     return s, n
 
@@ -685,7 +684,7 @@ PATCHES = [
     ("萃：補起首「亨」", _b("萃"), patch_cui, ""),
     ("革：已日→巳日＋註記（卦頁）", _b("革"), patch_ge, ""),
     ("彖傳(檔首) 乾：補「首出庶物，萬國咸寧」", SIG_TUAN, t_qian, ""),
-    ("彖傳 乾：太和→大和＋懸浮註記（或轉換既有<small>）", re.compile(r"保合[太大]和"), t_taihe, ""),
+    ("彖傳 乾：保合太和＋註記「一作大」（書影）", re.compile("保合"), t_taihe, ""),
     ("豐上六：觌→覿（書影；簡體殘留）", re.compile("觌"), p_feng_di, ""),
     ("大畜九三：吉日→曰（書影）", _b("大畜"), p_dachu, ""),
     ("渙初六：刪「悔亡」（書影）", _b("渙"), p_huan, ""),
@@ -780,6 +779,10 @@ V18 = [
     ("豐彖(卦頁)：于→於", None, [("況于人乎", "況於人乎"), ("況于鬼神乎", "況於鬼神乎")]),
     ("井九五：冽→洌", None, [("井冽，寒泉", "井洌，寒泉")]),
     ("序卦：終遯、終難補「以」", SIG_XUG, [("物不可終遯", "物不可以終遯"), ("物不可終難", "物不可以終難")]),
+    # v1.8.1
+    ("繫辭上：如響→如嚮", SIG_XU, [("如響", "如嚮")]),
+    ("繫辭上：與此哉→與於此哉", SIG_XU, [("其孰能與此哉", "其孰能與於此哉")]),
+    ("繫辭下：不可揜→不可掩", SIG_XD, [("不可揜", "不可掩")]),
 ]
 
 
